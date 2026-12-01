@@ -1,0 +1,7 @@
+﻿# Godot 4+ local cache
+.godot/
+
+# OS & temporary files
+.DS_Store
+Thumbs.db
+*.tmp
