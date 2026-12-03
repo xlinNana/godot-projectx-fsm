@@ -6,6 +6,7 @@ const Timeline = preload("res://addons/projectx_fsm/editor/action_timeline.gd")
 const Preview = preload("res://addons/projectx_fsm/editor/animation_preview.gd")
 const AnimationPicker = preload("res://addons/projectx_fsm/editor/animation_picker.gd")
 const WorkspaceTheme = preload("res://addons/projectx_fsm/editor/timeline_theme.gd")
+const ConfigDrawer = preload("res://addons/projectx_fsm/editor/config_drawer.gd")
 const Track = preload("res://addons/projectx_fsm/resources/action_track.gd")
 const TagBridge = preload("res://addons/projectx_fsm/editor/tag_bridge.gd")
 const LEGACY_TOOL_LABELS := ["新增帧事件", "新增区间", "删除所选项", "删除所选轨道项", "新增轨道", "新增蓝图轨道", "新增蓝图区间"]
@@ -23,6 +24,10 @@ signal sync_timing_requested(fps: float)
 var timeline: Control
 var preview: Control
 var tools: HBoxContainer
+var config_drawer: Control
+var _overlay_host: Control
+var _action_config_button: Button
+var _state_config_button: Button
 var _timing_toggle: Button
 var _timing_expanded: bool = false
 var _timing_tools: HFlowContainer
@@ -40,19 +45,42 @@ var _normal_scroll: Vector2i = Vector2i.ZERO
 var _layout_revision: int = 0
 var _workspace_surface: StyleBoxFlat
 var _toolbar_surface: StyleBoxFlat
+var _preview_surface: StyleBoxFlat
+var _timeline_surface: StyleBoxFlat
+var _header_strip_surface: StyleBoxFlat
 var _toolbar_style_pending: bool = false
 var _add_menu_button: MenuButton
 var _timeline_palette_revision: int = 0
+var _was_playing_before_suspend: bool = false
+var _saved_reparent_split: int = 0
+var _saved_reparent_scroll: Vector2i = Vector2i.ZERO
+var _has_reparent_state: bool = false
+
+
+func _init() -> void:
+	size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	size_flags_vertical = Control.SIZE_EXPAND_FILL
 
 
 func _ready() -> void:
+	size_flags_horizontal = Control.SIZE_EXPAND_FILL
 	size_flags_vertical = Control.SIZE_EXPAND_FILL
 	theme = WorkspaceTheme.workspace()
 	add_theme_constant_override("separation", 6)
+	if not visibility_changed.is_connected(_on_visibility_changed):
+		visibility_changed.connect(_on_visibility_changed)
+	_overlay_host = Control.new()
+	_overlay_host.name = "TimelineOverlayHost"
+	_overlay_host.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	_overlay_host.size_flags_vertical = Control.SIZE_EXPAND_FILL
+	_overlay_host.clip_contents = true
+	add_child(_overlay_host)
 	var split := VSplitContainer.new()
 	_split = split
+	split.size_flags_horizontal = Control.SIZE_EXPAND_FILL
 	split.size_flags_vertical = Control.SIZE_EXPAND_FILL
-	add_child(split)
+	_overlay_host.add_child(split)
+	split.set_anchors_and_offsets_preset(Control.PRESET_FULL_RECT)
 	preview = Preview.new()
 	preview.minimum_view_size = Vector2(240, 140)
 	preview.size_flags_vertical = Control.SIZE_EXPAND_FILL
@@ -75,6 +103,7 @@ func _ready() -> void:
 	preview.frame_changed.connect(func(frame: float) -> void:
 		timeline.playhead = frame
 		timeline.queue_redraw())
+	_ensure_config_drawer()
 	animation_picker = AnimationPicker.new()
 	animation_picker.name = "TimelineAnimationPicker"
 	add_child(animation_picker)
@@ -82,10 +111,36 @@ func _ready() -> void:
 	animation_picker.selected.connect(func(value: StringName) -> void: animation_selected.emit(value))
 	_ensure_timing_tools()
 	ensure_timeline_layout()
+	set_process_unhandled_key_input(true)
+
+
+func _ensure_config_drawer() -> void:
+	if not is_instance_valid(_overlay_host) and is_instance_valid(_split):
+		var idx := _split.get_index()
+		_overlay_host = Control.new()
+		_overlay_host.name = "TimelineOverlayHost"
+		_overlay_host.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+		_overlay_host.size_flags_vertical = Control.SIZE_EXPAND_FILL
+		_overlay_host.clip_contents = true
+		add_child(_overlay_host)
+		move_child(_overlay_host, idx)
+		_split.reparent(_overlay_host, false)
+		_split.set_anchors_and_offsets_preset(Control.PRESET_FULL_RECT)
+	if is_instance_valid(_overlay_host) and not is_instance_valid(config_drawer):
+		config_drawer = ConfigDrawer.new()
+		config_drawer.name = "TimelineConfigDrawer"
+		config_drawer.set_top_offset(10.0)
+		config_drawer.set_bottom_margin(12.0)
+		_overlay_host.add_child(config_drawer)
+
+
+func get_config_drawer() -> Control:
+	_ensure_config_drawer()
+	return config_drawer
 
 func set_entity_profile(profile: Resource, clip: Resource) -> void:
-	preview.set_entity_profile(profile)
-	if animation_picker != null: animation_picker.configure(profile, clip)
+	if is_instance_valid(preview): preview.set_entity_profile(profile)
+	if is_instance_valid(animation_picker): animation_picker.configure(profile, clip)
 
 
 func refresh_animations(force: bool = false) -> void:
@@ -121,9 +176,27 @@ func _ensure_navigation() -> void:
 		tools.add_child(_maximize_button)
 	_maximize_button.text = "恢复动画预览" if _timeline_maximized else "时间轴最大化"
 	_maximize_button.focus_mode = Control.FOCUS_NONE
-	_maximize_button.theme_type_variation = "TimelineQuietButton"
+	_maximize_button.theme_type_variation = "ToolbarButton"
 	_maximize_button.tooltip_text = "展开轨道编辑区；再次点击恢复预览与原分隔位置。"
 	_maximize_button.set_pressed_no_signal(_timeline_maximized)
+	if not is_instance_valid(_action_config_button):
+		_action_config_button = Button.new()
+		_action_config_button.name = "ActionClipConfigButton"
+		_action_config_button.text = "动作配置"
+		_action_config_button.focus_mode = Control.FOCUS_NONE
+		_action_config_button.theme_type_variation = "ToolbarButton"
+		_action_config_button.tooltip_text = "打开动作时间轴配置抽屉（帧率、总帧数、循环、播放倍率、Root Motion）。"
+		_action_config_button.pressed.connect(func() -> void: inspect_action_requested.emit())
+		tools.add_child(_action_config_button)
+	if not is_instance_valid(_state_config_button):
+		_state_config_button = Button.new()
+		_state_config_button.name = "ActionOwnerStateButton"
+		_state_config_button.text = "所属状态"
+		_state_config_button.focus_mode = Control.FOCUS_NONE
+		_state_config_button.theme_type_variation = "ToolbarButton"
+		_state_config_button.tooltip_text = "打开所属 State 配置抽屉。"
+		_state_config_button.pressed.connect(func() -> void: inspect_state_requested.emit())
+		tools.add_child(_state_config_button)
 
 
 func _ensure_header_margins() -> void:
@@ -143,8 +216,8 @@ func _ensure_header_margins() -> void:
 		if margin == null: continue
 		margin.add_theme_constant_override("margin_left", 12)
 		margin.add_theme_constant_override("margin_right", 12)
-		margin.add_theme_constant_override("margin_top", 0)
-		margin.add_theme_constant_override("margin_bottom", 2)
+		margin.add_theme_constant_override("margin_top", 8)
+		margin.add_theme_constant_override("margin_bottom", 6)
 
 
 func ensure_timeline_layout() -> void:
@@ -169,8 +242,8 @@ func ensure_timeline_layout() -> void:
 		if is_instance_valid(bar) and not bar.value_changed.is_connected(hide_hint):
 			bar.value_changed.connect(hide_hint)
 	_split.add_theme_constant_override("autohide", 0)
-	_split.add_theme_constant_override("separation", 12)
-	_split.add_theme_constant_override("minimum_grab_thickness", 12)
+	_split.add_theme_constant_override("separation", 8)
+	_split.add_theme_constant_override("minimum_grab_thickness", 10)
 	_split.get_drag_area_control().tooltip_text = "上下拖动，调整动画预览与轨道编辑区的高度。"
 	_ensure_navigation()
 	_apply_timeline_layout()
@@ -182,13 +255,20 @@ func _ensure_workspace_style() -> void:
 	add_theme_constant_override("separation", 6)
 	_ensure_header_margins()
 	if _workspace_surface == null:
-		_workspace_surface = WorkspaceTheme.surface(WorkspaceTheme.BG, Color.TRANSPARENT, 0)
-		_toolbar_surface = WorkspaceTheme.surface(WorkspaceTheme.SURFACE, WorkspaceTheme.LINE, 8)
+		_workspace_surface = WorkspaceTheme.flat_surface(WorkspaceTheme.BG)
+		_header_strip_surface = WorkspaceTheme.toolbar_strip_surface(WorkspaceTheme.SURFACE, WorkspaceTheme.BORDER_SUBTLE, Vector2.ZERO)
+		_toolbar_surface = WorkspaceTheme.card_surface(WorkspaceTheme.SURFACE, WorkspaceTheme.BORDER_SUBTLE, Vector2(10, 6))
+		_preview_surface = WorkspaceTheme.surface(WorkspaceTheme.PREVIEW_BG, WorkspaceTheme.BORDER_SUBTLE, WorkspaceTheme.RADIUS_MD, Vector2.ZERO)
+		_timeline_surface = WorkspaceTheme.surface(WorkspaceTheme.BG_DEEP, WorkspaceTheme.BORDER_SUBTLE, WorkspaceTheme.RADIUS_MD, Vector2.ZERO)
 	_workspace_surface.bg_color = WorkspaceTheme.BG
-	_workspace_surface.set_border_width_all(0)
-	_workspace_surface.set_corner_radius_all(0)
+	_header_strip_surface.bg_color = WorkspaceTheme.SURFACE
+	_header_strip_surface.border_color = WorkspaceTheme.BORDER_SUBTLE
 	_toolbar_surface.bg_color = WorkspaceTheme.SURFACE
-	_toolbar_surface.border_color = WorkspaceTheme.LINE
+	_toolbar_surface.border_color = WorkspaceTheme.BORDER_SUBTLE
+	_preview_surface.bg_color = WorkspaceTheme.PREVIEW_BG
+	_preview_surface.border_color = WorkspaceTheme.BORDER_SUBTLE
+	_timeline_surface.bg_color = WorkspaceTheme.BG_DEEP
+	_timeline_surface.border_color = WorkspaceTheme.BORDER_SUBTLE
 	if is_instance_valid(animation_picker):
 		animation_picker.add_theme_constant_override("separation", 8)
 	if is_instance_valid(preview) and is_instance_valid(preview._stage) and preview._stage.has_method("apply_palette"):
@@ -198,12 +278,12 @@ func _ensure_workspace_style() -> void:
 		_timing_tools.add_theme_constant_override("v_separation", 4)
 	if is_instance_valid(_timing_summary): _timing_summary.theme_type_variation = "TimelineMutedLabel"
 	if is_instance_valid(tools):
-		tools.custom_minimum_size.y = 42
+		tools.custom_minimum_size.y = 40
 		tools.add_theme_constant_override("separation", 6)
 		if not tools.child_entered_tree.is_connected(_queue_toolbar_style): tools.child_entered_tree.connect(_queue_toolbar_style)
 		if not tools.child_order_changed.is_connected(_queue_toolbar_style): tools.child_order_changed.connect(_queue_toolbar_style)
 		_apply_toolbar_style()
-	for control in [self, _track_area, tools]:
+	for control in [self, _track_area, tools, preview, _timeline_scroll]:
 		if is_instance_valid(control) and not control.item_rect_changed.is_connected(queue_redraw): control.item_rect_changed.connect(queue_redraw)
 	if is_instance_valid(timeline):
 		if _timeline_palette_revision != WorkspaceTheme.PALETTE_REVISION:
@@ -308,10 +388,21 @@ func _on_add_item_selected(id: int) -> void:
 func _draw() -> void:
 	if _workspace_surface == null: return
 	draw_style_box(_workspace_surface, Rect2(Vector2.ZERO, size))
-	if not is_instance_valid(tools) or not tools.is_visible_in_tree(): return
-	var to_page := get_global_transform().affine_inverse() * tools.get_global_transform()
-	var toolbar_rect: Rect2 = to_page * Rect2(Vector2.ZERO, tools.size)
-	draw_style_box(_toolbar_surface, toolbar_rect)
+	var inv_xform := get_global_transform().affine_inverse()
+	if is_instance_valid(animation_picker) and animation_picker.is_visible_in_tree():
+		var header_node: Control = animation_picker.get_parent() as Control if animation_picker.get_parent() is MarginContainer else animation_picker
+		if is_instance_valid(header_node) and header_node.is_visible_in_tree() and _header_strip_surface != null:
+			var header_rect: Rect2 = (inv_xform * header_node.get_global_transform()) * Rect2(Vector2.ZERO, header_node.size)
+			draw_style_box(_header_strip_surface, header_rect)
+	if is_instance_valid(preview) and preview.is_visible_in_tree() and _preview_surface != null:
+		var preview_rect: Rect2 = (inv_xform * preview.get_global_transform()) * Rect2(Vector2.ZERO, preview.size)
+		draw_style_box(_preview_surface, preview_rect)
+	if is_instance_valid(tools) and tools.is_visible_in_tree():
+		var toolbar_rect: Rect2 = (inv_xform * tools.get_global_transform()) * Rect2(Vector2.ZERO, tools.size)
+		draw_style_box(_toolbar_surface, toolbar_rect)
+	if is_instance_valid(_timeline_scroll) and _timeline_scroll.is_visible_in_tree() and _timeline_surface != null:
+		var scroll_rect: Rect2 = (inv_xform * _timeline_scroll.get_global_transform()) * Rect2(Vector2.ZERO, _timeline_scroll.size)
+		draw_style_box(_timeline_surface, scroll_rect)
 
 
 func set_timeline_maximized(enabled: bool) -> void:
@@ -343,13 +434,19 @@ func _apply_timeline_layout() -> void:
 func _restore_timeline_view(revision: int, restore_split: bool) -> void:
 	# Split/scroll containers clamp their values during deferred layout. Restore
 	# only after both passes, and ignore an earlier rapid toggle's pending work.
-	await get_tree().process_frame
-	if revision != _layout_revision: return
-	if restore_split: _split.split_offset = _normal_split_offset
-	await get_tree().process_frame
-	if revision != _layout_revision: return
-	_timeline_scroll.scroll_horizontal = _normal_scroll.x
-	_timeline_scroll.scroll_vertical = _normal_scroll.y
+	if not is_inside_tree(): return
+	var tree := get_tree()
+	if tree == null: return
+	await tree.process_frame
+	if not is_instance_valid(self) or not is_inside_tree() or revision != _layout_revision: return
+	if restore_split and is_instance_valid(_split): _split.split_offset = _normal_split_offset
+	tree = get_tree()
+	if tree == null: return
+	await tree.process_frame
+	if not is_instance_valid(self) or not is_inside_tree() or revision != _layout_revision: return
+	if is_instance_valid(_timeline_scroll):
+		_timeline_scroll.scroll_horizontal = _normal_scroll.x
+		_timeline_scroll.scroll_vertical = _normal_scroll.y
 
 
 func _ensure_timing_tools() -> void:
@@ -363,7 +460,7 @@ func _ensure_timing_tools() -> void:
 			_timing_toggle.name = "AnimationTimingToggle"
 			animation_picker.add_child(_timing_toggle)
 		_timing_toggle.toggle_mode = true
-		_timing_toggle.theme_type_variation = "TimelineQuietButton"
+		_timing_toggle.theme_type_variation = "ToolbarButton"
 		_timing_toggle.tooltip_text = "展开动画时长同步设置与时长、实际速度说明。"
 	if not _timing_toggle.toggled.is_connected(set_timing_expanded):
 		_timing_toggle.toggled.connect(set_timing_expanded)
@@ -375,6 +472,7 @@ func _ensure_timing_tools() -> void:
 		move_child(_timing_tools, picker_row.get_index() + 1)
 		var label := Label.new()
 		label.text = "同步目标 FPS"
+		label.theme_type_variation = "SectionTitle"
 		_timing_tools.add_child(label)
 		_timing_fps = SpinBox.new()
 		_timing_fps.min_value = 1
@@ -385,6 +483,8 @@ func _ensure_timing_tools() -> void:
 		_timing_tools.add_child(_timing_fps)
 		_sync_timing = Button.new()
 		_sync_timing.text = "按动画时长同步"
+		_sync_timing.focus_mode = Control.FOCUS_NONE
+		_sync_timing.theme_type_variation = "TimelinePrimaryButton"
 		_sync_timing.tooltip_text = "以绑定动画的秒数和目标 FPS 计算总帧数；事件和区间按比例调整，保留对应动画位置。支持一次撤销，不修改播放倍率或源动画。"
 		_sync_timing.pressed.connect(func() -> void: sync_timing_requested.emit(_timing_fps.value))
 		_timing_tools.add_child(_sync_timing)
@@ -428,9 +528,94 @@ func _process(_delta: float) -> void:
 	_timing_summary.text = "源动画 %.3f 秒 · 动作 %.3f 秒（%s 帧 / %s FPS）· 实际速度 %.3f×" % [seconds, duration, clip.total_frames, clip.frames_per_second, seconds / duration * clip.speed]
 
 
+func get_host_window() -> Window:
+	return get_window()
+
+
+func _unhandled_key_input(event: InputEvent) -> void:
+	if not is_visible_in_tree():
+		return
+	if event is InputEventKey and event.pressed and not event.echo and event.keycode == KEY_ESCAPE:
+		if is_instance_valid(timeline) and timeline.get("_rename_item") != null:
+			return
+		if is_instance_valid(config_drawer) and config_drawer.handle_escape():
+			var vp := get_viewport()
+			if vp != null:
+				vp.set_input_as_handled()
+
+
+func _on_visibility_changed() -> void:
+	if not is_visible_in_tree():
+		if is_instance_valid(config_drawer) and config_drawer.is_open():
+			config_drawer.close_drawer(false)
+		if is_instance_valid(timeline) and timeline.has_method("_hide_hover_hint"):
+			timeline._hide_hover_hint()
+		if is_instance_valid(preview):
+			preview.playing = false
+			preview.release_camera()
+
+
+func suspend_preview(remember_playback: bool = true) -> void:
+	if is_instance_valid(preview):
+		_was_playing_before_suspend = preview.playing if remember_playback else false
+		preview.playing = false
+		preview.release_camera()
+	else:
+		_was_playing_before_suspend = false
+
+
+func resume_preview() -> void:
+	if _was_playing_before_suspend and is_instance_valid(preview) and is_visible_in_tree() and not _timeline_maximized:
+		preview.playing = true
+	_was_playing_before_suspend = false
+
+
+func prepare_for_reparent() -> void:
+	if is_instance_valid(timeline):
+		if timeline.has_method("_finish_rename"):
+			timeline._finish_rename(true)
+		if timeline.has_method("_hide_hover_hint"):
+			timeline._hide_hover_hint()
+		var timeline_menu: Variant = timeline.get("_menu")
+		if timeline_menu is PopupMenu and is_instance_valid(timeline_menu):
+			(timeline_menu as PopupMenu).hide()
+	if is_instance_valid(_add_menu_button):
+		_add_menu_button.get_popup().hide()
+	if is_instance_valid(_split):
+		_saved_reparent_split = _split.split_offset
+	if is_instance_valid(_timeline_scroll):
+		_saved_reparent_scroll = Vector2i(_timeline_scroll.scroll_horizontal, _timeline_scroll.scroll_vertical)
+	_has_reparent_state = true
+	suspend_preview(true)
+
+
+func after_reparent() -> void:
+	size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	size_flags_vertical = Control.SIZE_EXPAND_FILL
+	if _has_reparent_state:
+		_has_reparent_state = false
+		_normal_split_offset = _saved_reparent_split
+		_normal_scroll = _saved_reparent_scroll
+		_layout_revision += 1
+		_restore_timeline_view(_layout_revision, not _timeline_maximized)
+	if is_instance_valid(timeline):
+		timeline.queue_redraw()
+	queue_redraw()
+	resume_preview()
+
+
 func suspend() -> void:
 	set_timing_expanded(false)
-	timeline._finish_rename(true)
-	if timeline.has_method("_hide_hover_hint"): timeline._hide_hover_hint()
-	preview.playing = false
-	preview.release_camera()
+	if is_instance_valid(config_drawer) and config_drawer.is_open():
+		config_drawer.close_drawer(false)
+	if is_instance_valid(timeline):
+		if timeline.has_method("_finish_rename"):
+			timeline._finish_rename(true)
+		if timeline.has_method("_hide_hover_hint"):
+			timeline._hide_hover_hint()
+		var timeline_menu: Variant = timeline.get("_menu")
+		if timeline_menu is PopupMenu and is_instance_valid(timeline_menu):
+			(timeline_menu as PopupMenu).hide()
+	if is_instance_valid(_add_menu_button):
+		_add_menu_button.get_popup().hide()
+	suspend_preview(false)

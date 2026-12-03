@@ -35,6 +35,22 @@ var _kind: int = Track.Kind.BEHAVIOR
 var _behavior: Resource
 var _description_label: Label
 var _watched_resource: Resource
+var _parameters: EditorInspector
+var _disposed: bool = false
+
+
+func _enter_tree() -> void:
+	if _disposed:
+		return
+	_attach_watch()
+	_refresh_description()
+	if is_instance_valid(_parameters) and _behavior != null and _parameters.get_edited_object() != _behavior:
+		_parameters.edit(_behavior)
+
+
+func _notification(what: int) -> void:
+	if what == NOTIFICATION_PREDELETE:
+		dispose()
 
 
 static func behavior_name(behavior: Resource) -> String:
@@ -66,7 +82,8 @@ static func behavior_description(behavior: Resource, track_kind: int = -1) -> St
 
 
 func configure(kind: int, behavior: Resource, watch_resource: Resource = null) -> void:
-	_disconnect_watch()
+	_clear_watch()
+	_disposed = false
 	_kind = kind
 	_behavior = behavior
 	var types: Array = TYPES_BY_TRACK.get(kind, [])
@@ -131,33 +148,60 @@ func configure(kind: int, behavior: Resource, watch_resource: Resource = null) -
 			replacement.managed = true
 		behavior_selected.emit(replacement))
 
-	if watch_resource != null and not watch_resource.changed.is_connected(_refresh_description):
-		_watched_resource = watch_resource
-		watch_resource.changed.connect(_refresh_description)
+	_watched_resource = watch_resource
+	_attach_watch()
 	if behavior != null and Engine.is_editor_hint():
-		var parameters := EditorInspector.new()
-		parameters.vertical_scroll_mode = ScrollContainer.SCROLL_MODE_DISABLED
-		parameters.follow_focus = false
-		parameters.focus_mode = Control.FOCUS_NONE
-		parameters.property_edited.connect(func(_property: String) -> void: _refresh_description())
-		parameters.resource_selected.connect(func(resource: Resource, _path: String) -> void:
+		_parameters = EditorInspector.new()
+		_parameters.vertical_scroll_mode = ScrollContainer.SCROLL_MODE_DISABLED
+		_parameters.follow_focus = false
+		_parameters.focus_mode = Control.FOCUS_NONE
+		_parameters.property_edited.connect(func(_property: String) -> void: _refresh_description())
+		_parameters.resource_selected.connect(func(resource: Resource, _path: String) -> void:
 			if resource_inspection.is_valid(): resource_inspection.call(resource)
 			else: EditorInterface.edit_resource(resource))
-		add_child(parameters)
-		parameters.edit.call_deferred(behavior)
+		add_child(_parameters)
+		_parameters.edit.call_deferred(behavior)
 	add_child(HSeparator.new())
 
 
 func _refresh_description() -> void:
+	if is_queued_for_deletion():
+		return
 	if is_instance_valid(_description_label):
 		_description_label.text = behavior_description(_behavior, _kind)
 
 
-func _disconnect_watch() -> void:
-	if _watched_resource != null and _watched_resource.changed.is_connected(_refresh_description):
+func _attach_watch() -> void:
+	if _watched_resource != null and is_instance_valid(_watched_resource) \
+			and _watched_resource.has_signal("changed") \
+			and not _watched_resource.changed.is_connected(_refresh_description):
+		_watched_resource.changed.connect(_refresh_description)
+
+
+func _detach_watch() -> void:
+	if _watched_resource != null and is_instance_valid(_watched_resource) \
+			and _watched_resource.changed.is_connected(_refresh_description):
 		_watched_resource.changed.disconnect(_refresh_description)
+
+
+func _clear_watch() -> void:
+	_detach_watch()
 	_watched_resource = null
 
 
+func dispose() -> void:
+	if _disposed:
+		return
+	_disposed = true
+	_clear_watch()
+	if is_instance_valid(_parameters) and not _parameters.is_queued_for_deletion():
+		_parameters.edit(null)
+
+
 func _exit_tree() -> void:
-	_disconnect_watch()
+	# Preserve _watched_resource across transient reparenting so _enter_tree()
+	# reconnects it cleanly; only clear on dispose() / deletion.
+	if _disposed or is_queued_for_deletion():
+		dispose()
+	else:
+		_detach_watch()

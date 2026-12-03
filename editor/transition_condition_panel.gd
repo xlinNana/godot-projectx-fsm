@@ -75,6 +75,12 @@ func _init() -> void:
 	size_flags_vertical = Control.SIZE_EXPAND_FILL
 
 
+func _enter_tree() -> void:
+	_reconnect_definition()
+	if is_instance_valid(_editor):
+		refresh(false)
+
+
 func _ready() -> void:
 	_ensure_ui()
 	_reconnect_definition()
@@ -83,6 +89,36 @@ func _ready() -> void:
 
 func _exit_tree() -> void:
 	_disconnect_definition()
+
+
+func _notification(what: int) -> void:
+	if what == NOTIFICATION_PREDELETE:
+		_disconnect_definition()
+
+
+func prepare_for_reparent() -> void:
+	commit_pending_edits()
+	if is_instance_valid(_transition_picker):
+		_transition_picker.get_popup().hide()
+	if is_instance_valid(_editor) and _editor.has_method("prepare_for_reparent"):
+		_editor.prepare_for_reparent()
+
+
+func after_reparent() -> void:
+	size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	size_flags_vertical = Control.SIZE_EXPAND_FILL
+	_reconnect_definition()
+	if is_instance_valid(_editor) and _editor.has_method("after_reparent"):
+		_editor.after_reparent()
+	if is_inside_tree() and is_instance_valid(_editor):
+		refresh(false)
+
+
+func dispose() -> void:
+	commit_pending_edits()
+	_disconnect_definition()
+	if is_instance_valid(_editor) and _editor.has_method("dispose"):
+		_editor.dispose()
 
 
 func setup(context: Dictionary) -> void:
@@ -192,19 +228,31 @@ func _ensure_ui() -> void:
 		return
 	theme = WorkspaceTheme.workspace()
 	for side in ["left", "top", "right", "bottom"]:
-		add_theme_constant_override("margin_" + side, 12)
+		add_theme_constant_override("margin_" + side, 0)
 
-	var root := VBoxContainer.new()
-	root.name = "ConditionPanelContent"
-	root.add_theme_constant_override("separation", 10)
-	root.size_flags_horizontal = Control.SIZE_EXPAND_FILL
-	root.size_flags_vertical = Control.SIZE_EXPAND_FILL
-	add_child(root)
+	var bg := PanelContainer.new()
+	bg.name = "ConditionPanelBackground"
+	bg.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	bg.size_flags_vertical = Control.SIZE_EXPAND_FILL
+	bg.add_theme_stylebox_override("panel", WorkspaceTheme.flat_surface(WorkspaceTheme.BG))
+	add_child(bg)
+
+	var shell := VBoxContainer.new()
+	shell.name = "ConditionPanelShell"
+	shell.add_theme_constant_override("separation", 0)
+	shell.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	shell.size_flags_vertical = Control.SIZE_EXPAND_FILL
+	bg.add_child(shell)
+
+	var toolbar_strip := PanelContainer.new()
+	toolbar_strip.name = "ConditionToolbarStrip"
+	toolbar_strip.theme_type_variation = "ToolbarStrip"
+	shell.add_child(toolbar_strip)
 
 	_toolbar = HBoxContainer.new()
 	_toolbar.name = "ConditionWindowToolbar"
 	_toolbar.add_theme_constant_override("separation", 6)
-	root.add_child(_toolbar)
+	toolbar_strip.add_child(_toolbar)
 
 	_transition_picker = OptionButton.new()
 	_transition_picker.name = "ConditionTransitionPicker"
@@ -213,6 +261,11 @@ func _ensure_ui() -> void:
 	_transition_picker.tooltip_text = "切换当前要编辑跳转条件的连线。"
 	_transition_picker.item_selected.connect(_on_picker_selected)
 	_toolbar.add_child(_transition_picker)
+
+	var toolbar_sep := VSeparator.new()
+	toolbar_sep.size_flags_vertical = Control.SIZE_SHRINK_CENTER
+	toolbar_sep.custom_minimum_size.y = 18
+	_toolbar.add_child(toolbar_sep)
 
 	_save_button = Button.new()
 	_save_button.name = "ConditionSaveButton"
@@ -227,6 +280,7 @@ func _ensure_ui() -> void:
 	_undo_button.name = "ConditionUndoButton"
 	_undo_button.text = "撤销"
 	_undo_button.focus_mode = Control.FOCUS_NONE
+	_undo_button.theme_type_variation = "ToolbarButton"
 	_undo_button.tooltip_text = "撤销最近一步编辑（Ctrl+Z）。"
 	_undo_button.pressed.connect(_on_undo_pressed)
 	_toolbar.add_child(_undo_button)
@@ -235,13 +289,29 @@ func _ensure_ui() -> void:
 	_redo_button.name = "ConditionRedoButton"
 	_redo_button.text = "重做"
 	_redo_button.focus_mode = Control.FOCUS_NONE
+	_redo_button.theme_type_variation = "ToolbarButton"
 	_redo_button.tooltip_text = "重做编辑（Ctrl+Y / Ctrl+Shift+Z）。"
 	_redo_button.pressed.connect(_on_redo_pressed)
 	_toolbar.add_child(_redo_button)
 
+	var body_margin := MarginContainer.new()
+	body_margin.name = "ConditionBodyMargin"
+	body_margin.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	body_margin.size_flags_vertical = Control.SIZE_EXPAND_FILL
+	for side in ["left", "top", "right", "bottom"]:
+		body_margin.add_theme_constant_override("margin_" + side, 12)
+	shell.add_child(body_margin)
+
+	var root := VBoxContainer.new()
+	root.name = "ConditionPanelContent"
+	root.add_theme_constant_override("separation", 10)
+	root.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	root.size_flags_vertical = Control.SIZE_EXPAND_FILL
+	body_margin.add_child(root)
+
 	_settings_panel = PanelContainer.new()
 	_settings_panel.name = "ConditionSettingsStrip"
-	_settings_panel.add_theme_stylebox_override("panel", WorkspaceTheme.surface(WorkspaceTheme.SURFACE, WorkspaceTheme.LINE, 6, Vector2(10, 6)))
+	_settings_panel.theme_type_variation = "SurfaceCard"
 	root.add_child(_settings_panel)
 
 	var settings_row := HFlowContainer.new()
@@ -250,12 +320,12 @@ func _ensure_ui() -> void:
 	_settings_panel.add_child(settings_row)
 
 	var prio_box := HBoxContainer.new()
-	prio_box.add_theme_constant_override("separation", 6)
+	prio_box.add_theme_constant_override("separation", 8)
 	settings_row.add_child(prio_box)
 
 	var prio_label := Label.new()
 	prio_label.text = "优先级"
-	prio_label.theme_type_variation = "TimelineMutedLabel"
+	prio_label.theme_type_variation = "SectionTitle"
 	prio_label.tooltip_text = "数值越大越优先触发；相同优先级按转换标识排序。"
 	prio_box.add_child(prio_label)
 
@@ -289,7 +359,7 @@ func _ensure_ui() -> void:
 	var scroll_margin := MarginContainer.new()
 	scroll_margin.size_flags_horizontal = Control.SIZE_EXPAND_FILL
 	for side in ["left", "top", "right", "bottom"]:
-		scroll_margin.add_theme_constant_override("margin_" + side, 8)
+		scroll_margin.add_theme_constant_override("margin_" + side, 4)
 	_scroll.add_child(scroll_margin)
 
 	_editor = ConditionEditor.new()
@@ -299,14 +369,14 @@ func _ensure_ui() -> void:
 
 	_validation_panel = PanelContainer.new()
 	_validation_panel.name = "ConditionValidationPanel"
-	_validation_panel.add_theme_stylebox_override("panel", WorkspaceTheme.surface(Color("332629"), WorkspaceTheme.CONFLICT.darkened(0.25), 6, Vector2(10, 8)))
+	_validation_panel.add_theme_stylebox_override("panel", WorkspaceTheme.surface(WorkspaceTheme.DANGER_SOFT, WorkspaceTheme.DANGER.darkened(0.15), WorkspaceTheme.RADIUS_MD, Vector2(12, 8)))
 	_validation_panel.visible = false
 	root.add_child(_validation_panel)
 
 	_validation_label = Label.new()
 	_validation_label.name = "ConditionValidationLabel"
 	_validation_label.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
-	_validation_label.add_theme_color_override("font_color", WorkspaceTheme.CONFLICT)
+	_validation_label.add_theme_color_override("font_color", WorkspaceTheme.DANGER)
 	_validation_panel.add_child(_validation_label)
 
 	_empty_state = CenterContainer.new()
@@ -316,7 +386,7 @@ func _ensure_ui() -> void:
 	root.add_child(_empty_state)
 
 	var empty_card := PanelContainer.new()
-	empty_card.add_theme_stylebox_override("panel", WorkspaceTheme.surface(WorkspaceTheme.SURFACE, WorkspaceTheme.LINE, 8, Vector2(20, 16)))
+	empty_card.add_theme_stylebox_override("panel", WorkspaceTheme.card_surface(WorkspaceTheme.SURFACE, WorkspaceTheme.BORDER_SUBTLE, Vector2(24, 18)))
 	_empty_state.add_child(empty_card)
 
 	var empty_label := Label.new()
@@ -329,8 +399,12 @@ func _ensure_ui() -> void:
 
 
 func _reconnect_definition() -> void:
+	if _connected_definition == _definition and is_instance_valid(_connected_definition) \
+			and _connected_definition.has_signal("changed") \
+			and _connected_definition.changed.is_connected(_on_definition_changed):
+		return
 	_disconnect_definition()
-	if _definition != null and _definition.has_signal("changed"):
+	if _definition != null and is_instance_valid(_definition) and _definition.has_signal("changed"):
 		_connected_definition = _definition
 		if not _definition.changed.is_connected(_on_definition_changed):
 			_definition.changed.connect(_on_definition_changed, CONNECT_DEFERRED)

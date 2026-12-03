@@ -3,7 +3,13 @@ extends Node
 ## Native, tabbed views over shared file drafts and file-scoped undo histories.
 
 const FsmEditor = preload("res://addons/projectx_fsm/editor/fsm_editor.gd")
-const DocumentWindow = preload("res://addons/projectx_fsm/editor/document_window.gd")
+const DockManager = preload("res://addons/projectx_fsm/editor/dock/dock_manager.gd")
+const DockTree = preload("res://addons/projectx_fsm/editor/dock/dock_tree.gd")
+const DockHostWindow = preload("res://addons/projectx_fsm/editor/dock/dock_host_window.gd")
+const WorkspaceTheme = preload("res://addons/projectx_fsm/editor/timeline_theme.gd")
+const TagBridge = preload("res://addons/projectx_fsm/editor/tag_bridge.gd")
+const InputMapEditor = preload("res://addons/projectx_fsm/editor/input_map_editor.gd")
+const EntityMonitor = preload("res://addons/projectx_blueprint/debug/entity_monitor_window.gd")
 const BlueprintView = preload("res://addons/projectx_blueprint/editor/document_view.gd")
 const Store = preload("res://addons/projectx_fsm/editor/document_store.gd")
 const PrefabBinding = preload("res://addons/projectx_fsm/editor/prefab_binding.gd")
@@ -13,18 +19,40 @@ const Graph = preload("res://addons/projectx_blueprint/graph_definition.gd")
 const Copy = preload("res://addons/projectx_fsm/editor/document_copy.gd")
 const PropertyPanel = preload("res://addons/projectx_fsm/editor/property_panel.gd")
 
+const TAB_BLACKBOARD := "panel:blackboard"
+const TAB_ENTITY_MONITOR := "tool:entity_monitor"
+const TAB_INPUT_MAP := "tool:input_map"
+
+const ROLE_DOCUMENT := "document"
+const ROLE_BLACKBOARD := "blackboard"
+const ROLE_ACTION_TIMELINE := "action_timeline"
+const ROLE_BLEND_SPACE := "blend_space"
+const ROLE_TRANSITION_CONDITIONS := "transition_conditions"
+const ROLE_ENTITY_MONITOR := "entity_monitor"
+const ROLE_INPUT_MAP := "input_map"
+
 signal runtime_actor_selected(actor_key: String)
 signal entity_monitor_requested(actor_key: String)
+signal input_map_changed
 
 var undo_manager: EditorUndoRedoManager
+var dock_manager: DockManager
 var document_window: Window
 var property_panel: Control
+var _property_drawer: Control
+var blackboard_host: MarginContainer
 var active_blackboard: Control
 var _active_blackboard_home: WeakRef
 var _blackboard_placeholder: Label
 var _sidebar_switching: bool = false
 var _last_properties: Dictionary = {}
-# Keep existing editor integrations referring to the same unified window.
+var entity_monitor_panel: Control
+var input_map_panel: Control
+var _tool_parking: Control
+var _save_button: Button
+var _save_all_button: Button
+var _panels_menu: MenuButton
+# Keep existing editor integrations referring to the same unified main window.
 var fsm_window: Window:
 	get: return document_window
 var blueprint_window: Window:
@@ -58,11 +86,55 @@ var _selected_runtime_actor: String = ""
 
 
 func _exit_tree() -> void:
-	# All controls remain under this workspace's scene tree, including the
-	# mounted blackboard. Let normal teardown free them without reparenting.
+	# Release inspector and stateful panel hooks before dock windows and histories tear down.
+	_park_property_panel(true)
 	active_blackboard = null
 	_active_blackboard_home = null
-	if is_instance_valid(property_panel) and is_instance_valid(property_panel.inspector): property_panel.inspector.edit(null)
+	if is_instance_valid(property_panel):
+		if property_panel.has_method("dispose"):
+			property_panel.dispose()
+		elif is_instance_valid(property_panel.inspector):
+			property_panel.inspector.edit(null)
+	if is_instance_valid(entity_monitor_panel) and entity_monitor_panel.has_method("dispose"):
+		entity_monitor_panel.dispose()
+	if is_instance_valid(input_map_panel) and input_map_panel.has_method("dispose"):
+		input_map_panel.dispose()
+
+	# Park dialogs off floating windows and clean up DockManager (which detaches live contents).
+	for dlg in [_close_dialog, _save_dialog, _switch_scene_dialog]:
+		if is_instance_valid(dlg) and dlg.get_parent() != self:
+			dlg.reparent(self, false)
+
+	var views_to_free: Array[Control] = []
+	for record in records.values():
+		if record.kind == "blueprint" and is_instance_valid(record.view):
+			views_to_free.append(record.view)
+	for editor in owners:
+		if is_instance_valid(editor):
+			if editor.has_method("_close_action_window"): editor._close_action_window()
+			if editor.has_method("_close_blend_window"): editor._close_blend_window()
+			if editor.has_method("close_condition_window"): editor.close_condition_window()
+			if not views_to_free.has(editor):
+				views_to_free.append(editor)
+
+	if is_instance_valid(dock_manager):
+		if dock_manager.get_parent() == self:
+			remove_child(dock_manager)
+		dock_manager.free()
+		dock_manager = null
+	document_window = null
+
+	for panel in [property_panel, blackboard_host, entity_monitor_panel, input_map_panel]:
+		if is_instance_valid(panel) and panel.get_parent() == null:
+			panel.queue_free()
+	for view in views_to_free:
+		if is_instance_valid(view) and view.get_parent() == null:
+			view.queue_free()
+	property_panel = null
+	blackboard_host = null
+	entity_monitor_panel = null
+	input_map_panel = null
+
 	# Undo actions retain resource snapshots. Release them before the editor
 	# controls and their Inspector proxies leave the scene tree.
 	for history in histories.values():
@@ -70,6 +142,7 @@ func _exit_tree() -> void:
 		history.free()
 	histories.clear()
 	records.clear()
+	owners.clear()
 	store.resources.clear()
 	store.paths.clear()
 	store.baselines.clear()
@@ -87,52 +160,212 @@ func _exit_tree() -> void:
 
 func _ready() -> void:
 	add_to_group("projectx_document_workspace")
+	_tool_parking = Control.new()
+	_tool_parking.name = "ToolPanelParking"
+	_tool_parking.hide()
+	add_child(_tool_parking)
+
+	dock_manager = DockManager.new()
+	dock_manager.default_layout_callback = _apply_default_layout
+	dock_manager.default_shortcut_handler = _handle_workspace_shortcut
+	add_child(dock_manager)
+	dock_manager.active_document_changed.connect(_on_active_document_changed)
+	dock_manager.active_tab_changed.connect(_on_active_tab_changed)
+	dock_manager.main_window_hidden.connect(_window_hidden)
+	dock_manager.layout_changed.connect(_sync_titlebar_actions)
+
 	document_window = _make_window()
+	_setup_main_window_actions()
 	_ensure_property_panel()
+	_mount_initial_sidebar_panels()
+
 	_close_dialog = ConfirmationDialog.new()
+	_close_dialog.theme = WorkspaceTheme.workspace()
 	_close_dialog.title = "关闭未保存的文档"
 	_close_dialog.get_ok_button().text = "保存并关闭"
-	_close_dialog.add_button("不保存", false, "discard")
+	_close_dialog.get_ok_button().theme_type_variation = &"TimelinePrimaryButton"
+	_close_dialog.get_cancel_button().theme_type_variation = &"ToolbarButton"
+	var discard_button := _close_dialog.add_button("不保存", false, "discard")
+	discard_button.theme_type_variation = &"DangerButton"
 	_close_dialog.confirmed.connect(func() -> void:
 		var key := _pending_close
-		if save_record(key): _close_record(key))
+		_park_dialog(_close_dialog)
+		if save_record(key):
+			_close_record(key)
+		elif _pending_save != key and _pending_switch_save.is_empty():
+			_pending_close = ""
+			_cancel_pending_window_close())
+	_close_dialog.canceled.connect(func() -> void:
+		_pending_close = ""
+		_park_dialog(_close_dialog)
+		_cancel_pending_window_close())
 	_close_dialog.custom_action.connect(func(action: StringName) -> void:
 		if action == &"discard":
 			_close_dialog.hide()
+			_park_dialog(_close_dialog)
 			_discard_record(_pending_close)
 			_close_record(_pending_close))
 	document_window.add_child(_close_dialog)
-	_save_dialog = EditorFileDialog.new()
-	_save_dialog.access = EditorFileDialog.ACCESS_RESOURCES
-	_save_dialog.file_mode = EditorFileDialog.FILE_MODE_SAVE_FILE
-	_save_dialog.filters = PackedStringArray(["*.tres ; ProjectX Resource"])
-	_save_dialog.file_selected.connect(_save_as_selected)
-	document_window.add_child(_save_dialog)
+
+	if Engine.is_editor_hint():
+		_save_dialog = EditorFileDialog.new()
+		_save_dialog.access = EditorFileDialog.ACCESS_RESOURCES
+		_save_dialog.file_mode = EditorFileDialog.FILE_MODE_SAVE_FILE
+		_save_dialog.filters = PackedStringArray(["*.tres ; ProjectX Resource"])
+		_save_dialog.file_selected.connect(func(path: String) -> void:
+			_park_dialog(_save_dialog)
+			_save_as_selected(path))
+		_save_dialog.canceled.connect(func() -> void:
+			var canceled_key := _pending_save
+			_pending_save = ""
+			_park_dialog(_save_dialog)
+			if not canceled_key.is_empty() and _pending_close == canceled_key:
+				_pending_close = ""
+				_cancel_pending_window_close())
+		document_window.add_child(_save_dialog)
+
 	_switch_scene_dialog = ConfirmationDialog.new()
+	_switch_scene_dialog.theme = WorkspaceTheme.workspace()
 	_switch_scene_dialog.title = "切回预制体场景并保存"
 	_switch_scene_dialog.get_ok_button().text = "切换并保存"
-	_switch_scene_dialog.confirmed.connect(_confirm_switch_and_save)
-	_switch_scene_dialog.canceled.connect(_cancel_switch_and_save)
+	_switch_scene_dialog.get_ok_button().theme_type_variation = &"TimelinePrimaryButton"
+	_switch_scene_dialog.get_cancel_button().theme_type_variation = &"ToolbarButton"
+	_switch_scene_dialog.confirmed.connect(func() -> void:
+		_park_dialog(_switch_scene_dialog)
+		_confirm_switch_and_save())
+	_switch_scene_dialog.canceled.connect(func() -> void:
+		_park_dialog(_switch_scene_dialog)
+		_cancel_switch_and_save())
 	document_window.add_child(_switch_scene_dialog)
+
+	_sync_titlebar_actions()
+	call_deferred("_sync_titlebar_actions")
 	set_process(false)
 
 
 func _make_window() -> Window:
-	var window := DocumentWindow.new()
-	window.configure("FSM / 蓝图编辑器")
-	add_child(window)
-	window.document_selected.connect(_selected)
-	window.document_close_requested.connect(request_close)
-	window.save_requested.connect(save_record)
-	window.save_all_requested.connect(save_all)
-	window.undo_requested.connect(undo_record)
-	window.workspace_hidden.connect(_window_hidden)
-	window.entity_monitor_requested.connect(func() -> void: entity_monitor_requested.emit(_selected_runtime_actor))
+	var window: DockHostWindow = dock_manager.create_main_window("FSM / 蓝图编辑器", Vector2i(1400, 900), Vector2i(960, 560))
+	window.set_empty_placeholder_text("双击文件系统中的 FSM 或蓝图资源打开文档。\n\n拖拽标签页可自由停靠、分屏或弹出为独立窗口。\n关闭主窗口会保留已打开的标签与未保存修改。")
 	return window
 
 
+func _setup_main_window_actions() -> void:
+	var main := document_window as DockHostWindow
+	if not is_instance_valid(main): return
+
+	# Keep actions compact on the top-left of the single-row tab-titlebar so the
+	# top-right sidebar strip (配置 / 黑板 + 重置布局 / 置顶 / 窗口按钮) stays uncrowded.
+	_save_button = Button.new()
+	_save_button.name = "SaveCurrentDocument"
+	_save_button.text = "保存"
+	_save_button.tooltip_text = "保存当前活动文档（Ctrl+S）。"
+	_save_button.theme_type_variation = &"ToolbarButton"
+	_save_button.focus_mode = Control.FOCUS_NONE
+	_save_button.size_flags_vertical = Control.SIZE_SHRINK_CENTER
+	_save_button.pressed.connect(func() -> void:
+		var key := current_document_key()
+		if not key.is_empty(): save_record(key))
+	main.add_left_action(_save_button)
+
+	_save_all_button = Button.new()
+	_save_all_button.name = "SaveAllDocuments"
+	_save_all_button.text = "全部保存"
+	_save_all_button.tooltip_text = "保存所有已修改的 FSM 和蓝图（Ctrl+Shift+S）。"
+	_save_all_button.theme_type_variation = &"ToolbarButton"
+	_save_all_button.focus_mode = Control.FOCUS_NONE
+	_save_all_button.size_flags_vertical = Control.SIZE_SHRINK_CENTER
+	_save_all_button.pressed.connect(save_all)
+	main.add_left_action(_save_all_button)
+
+	_panels_menu = MenuButton.new()
+	_panels_menu.name = "PanelsMenuButton"
+	_panels_menu.text = "窗口 ▾"
+	_panels_menu.tooltip_text = "打开或聚焦工作区面板与工具（黑板、运行监控、按键映射、Tag 管理）。"
+	_panels_menu.theme_type_variation = &"ToolbarButton"
+	_panels_menu.focus_mode = Control.FOCUS_NONE
+	_panels_menu.size_flags_vertical = Control.SIZE_SHRINK_CENTER
+	var popup := _panels_menu.get_popup()
+	popup.about_to_popup.connect(_rebuild_panels_menu)
+	popup.id_pressed.connect(_on_panels_menu_selected)
+	main.add_left_action(_panels_menu)
+	main.sync_chrome_reservations()
+
+
+func _rebuild_panels_menu() -> void:
+	if not is_instance_valid(_panels_menu): return
+	var popup := _panels_menu.get_popup()
+	popup.clear()
+	popup.add_check_item("黑板（共享黑板）", 1)
+	popup.set_item_checked(popup.get_item_index(1), is_instance_valid(dock_manager) and dock_manager.has_tab(TAB_BLACKBOARD))
+	popup.add_separator()
+	popup.add_check_item("实体运行监控", 2)
+	popup.set_item_checked(popup.get_item_index(2), is_instance_valid(dock_manager) and dock_manager.has_tab(TAB_ENTITY_MONITOR))
+	popup.add_check_item("按键映射表", 3)
+	popup.set_item_checked(popup.get_item_index(3), is_instance_valid(dock_manager) and dock_manager.has_tab(TAB_INPUT_MAP))
+	if TagBridge.is_available():
+		popup.add_check_item("Tag 管理", 4)
+		popup.set_item_checked(popup.get_item_index(4), is_instance_valid(dock_manager) and dock_manager.has_tab("tool:tag_manager"))
+	popup.add_separator()
+	popup.add_item("重置默认布局", 10)
+
+
+func _on_panels_menu_selected(id: int) -> void:
+	match id:
+		1: open_blackboard_panel(true)
+		2: open_entity_monitor(_selected_runtime_actor)
+		3: open_input_map_editor()
+		4: TagBridge.open_manager()
+		10:
+			if is_instance_valid(dock_manager):
+				dock_manager.reset_layout()
+
+
+func _sync_titlebar_actions() -> void:
+	var has_docs := not records.is_empty()
+	var active_doc := current_document_key()
+	if is_instance_valid(_save_button):
+		_save_button.disabled = active_doc.is_empty() or not records.has(active_doc)
+	if is_instance_valid(_save_all_button):
+		_save_all_button.disabled = not has_docs
+
+
+func _editor_icon(icon_name: String) -> Texture2D:
+	if not Engine.is_editor_hint() or not Engine.has_singleton(&"EditorInterface"):
+		return null
+	var base := EditorInterface.get_base_control()
+	if base != null and base.has_theme_icon(icon_name, "EditorIcons"):
+		return base.get_theme_icon(icon_name, "EditorIcons")
+	return null
+
+
+func _park_dialog(dialog: Window) -> void:
+	if is_instance_valid(dialog) and is_instance_valid(document_window) and dialog.get_parent() != document_window:
+		dialog.reparent(document_window, false)
+
+
+func _reparent_dialog_to_window(dialog: Window, target_window: Window = null) -> void:
+	if not is_instance_valid(dialog): return
+	var host: Window = target_window if is_instance_valid(target_window) else document_window
+	if is_instance_valid(host) and dialog.get_parent() != host:
+		dialog.reparent(host, false)
+
+
+func current_document_key() -> String:
+	if not is_instance_valid(dock_manager):
+		return ""
+	var key := dock_manager.get_active_document_tab_id()
+	if not key.is_empty() and records.has(key):
+		return key
+	for candidate in records.keys():
+		if dock_manager.has_tab(String(candidate)):
+			return String(candidate)
+	return ""
+
+
 func show_workspace() -> void:
-	document_window.show_workspace()
+	_sync_titlebar_actions()
+	if is_instance_valid(document_window):
+		(document_window as DockHostWindow).show_window(true)
 
 
 func show_fsm(editor: Control = null) -> void:
@@ -140,7 +373,7 @@ func show_fsm(editor: Control = null) -> void:
 		var found := false
 		for key in records:
 			if records[key].kind == "fsm" and (records[key].owner == editor or _same_path(records[key].path, editor.document_file(), records[key].root, editor.document_root())):
-				document_window.select_document(key)
+				dock_manager.focus_tab(key, true)
 				found = true
 				break
 		if not found and not editor.document_file().is_empty():
@@ -148,6 +381,7 @@ func show_fsm(editor: Control = null) -> void:
 			records[key] = {"kind": "fsm", "path": editor.document_file(), "root": editor.document_root(), "owner": editor, "view": editor,
 				"baseline": store.file_signature(editor.document_root())}
 			_add_document(key)
+			return
 	show_workspace()
 
 
@@ -180,8 +414,7 @@ func _open_prefab_binding(binding: RefCounted, profile: Resource) -> Control:
 		if records[key].kind == "fsm" and owner.prefab_binding != null and owner.prefab_binding.key() == binding.key():
 			if not sync_clean_prefab_context(owner, profile):
 				refresh_prefab_animation_context(owner, profile)
-			document_window.select_document(key)
-			show_workspace()
+			dock_manager.focus_tab(key, true)
 			return owner
 	var editor := _new_owner()
 	editor._set_entity_document(profile, "")
@@ -448,7 +681,8 @@ func _mark_prefab_records_saved(editor: Control, binding: RefCounted, status_tex
 
 
 func _offer_switch_and_save(editor: Control, target: String, binding: RefCounted, status_view: Control = null) -> void:
-	if not is_instance_valid(_switch_scene_dialog) or not is_instance_valid(document_window) or not document_window.visible or _is_automated_test():
+	var host_win := _host_window_for_editor(editor)
+	if not is_instance_valid(_switch_scene_dialog) or not is_instance_valid(host_win) or not host_win.visible or _is_automated_test():
 		return
 	var edited_root := EditorInterface.get_edited_scene_root()
 	var previous_scene: String = edited_root.scene_file_path if edited_root != null else ""
@@ -463,6 +697,7 @@ func _offer_switch_and_save(editor: Control, target: String, binding: RefCounted
 		binding.scene_path.get_file(),
 		binding.scene_path,
 	]
+	_reparent_dialog_to_window(_switch_scene_dialog, host_win)
 	if _switch_scene_dialog.visible:
 		_switch_scene_dialog.grab_focus()
 	else:
@@ -482,10 +717,16 @@ func _confirm_switch_and_save() -> void:
 	_try_complete_switch_save()
 
 
+func _cancel_pending_window_close() -> void:
+	if is_instance_valid(dock_manager) and dock_manager.has_method("cancel_pending_window_close"):
+		dock_manager.cancel_pending_window_close()
+
+
 func _cancel_switch_and_save() -> void:
 	_pending_switch_save.clear()
 	_awaiting_scene_switch = false
 	_pending_close = ""
+	_cancel_pending_window_close()
 	set_process(false)
 
 
@@ -534,8 +775,9 @@ func _try_complete_switch_save() -> bool:
 		_pending_close = ""
 	if not previous_scene.is_empty() and previous_scene != scene_path and previous_scene in EditorInterface.get_open_scenes():
 		EditorInterface.open_scene_from_path(previous_scene)
-	if is_instance_valid(document_window) and document_window.visible:
-		document_window.grab_focus()
+	var focus_win := _host_window_for_editor(editor)
+	if is_instance_valid(focus_win) and focus_win.visible:
+		focus_win.grab_focus()
 	return true
 
 
@@ -615,9 +857,8 @@ func open_entity(profile: Resource, path: String = "") -> Control:
 	if path.is_empty(): path = profile.resource_path
 	for key in records:
 		if records[key].kind == "fsm" and _same_path(records[key].path, path, records[key].root, profile):
-			document_window.select_document(key)
-			show_workspace()
-			records[key].owner._inspect(records[key].root)
+			dock_manager.focus_tab(key, true)
+			records[key].owner._inspect(records[key].root, null, false)
 			return records[key].owner
 	var editor := _new_owner()
 	editor._set_entity_document(profile, path)
@@ -635,8 +876,7 @@ func open_fsm(resource: Resource, path: String = "", profile: Resource = null) -
 	# A direct FSM view has no implicit ownership when several objects use it.
 	for key in records:
 		if records[key].kind == "fsm" and _same_path(records[key].path, path, records[key].root, resource):
-			document_window.select_document(key)
-			show_workspace()
+			dock_manager.focus_tab(key, true)
 			return records[key].owner
 	var editor := _new_owner()
 	editor._set_document(resource, path)
@@ -644,6 +884,7 @@ func open_fsm(resource: Resource, path: String = "", profile: Resource = null) -
 
 
 func _live_fsm_context(resource: Resource, path: String) -> Node:
+	if not Engine.is_editor_hint(): return null
 	var matches: Array[Node] = []
 	_collect_live_fsm_contexts(EditorInterface.get_edited_scene_root(), resource, path, matches)
 	for selected in EditorInterface.get_selection().get_selected_nodes():
@@ -677,8 +918,7 @@ func _register_fsm_editor(editor: Control) -> Control:
 		if existing_owner.prefab_binding != null:
 			if not sync_clean_prefab_context(existing_owner):
 				refresh_prefab_animation_context(existing_owner)
-		document_window.select_document(key)
-		show_workspace()
+		dock_manager.focus_tab(key, true)
 		return existing_owner
 	records[key] = {"kind": "fsm", "path": path, "root": root, "owner": editor, "view": editor,
 		"baseline": store.file_signature(root), "saved_copy": Copy.clone(root).draft}
@@ -686,12 +926,11 @@ func _register_fsm_editor(editor: Control) -> Control:
 	_add_document(key)
 	editor.refresh()
 	_refresh_all()
-	show_workspace()
 	return editor
 
 
 func _live_prefab_owner(node: Node, resource: Resource) -> Node:
-	if node == null: return null
+	if not Engine.is_editor_hint() or node == null: return null
 	if node.has_method("get_entity_profile"):
 		var profile: Resource = node.get_entity_profile()
 		if profile == resource or Copy._references(profile, resource, {}): return node
@@ -702,7 +941,7 @@ func _live_prefab_owner(node: Node, resource: Resource) -> Node:
 
 
 func open_graph(resource: Resource, path: String = "", preferred_owner: Control = null, context: String = "") -> Control:
-	if preferred_owner == null:
+	if preferred_owner == null and Engine.is_editor_hint():
 		var live_owner := _live_prefab_owner(EditorInterface.get_edited_scene_root(), resource)
 		if live_owner != null: preferred_owner = open_prefab(live_owner)
 	if preferred_owner != null and preferred_owner.prefab_binding != null:
@@ -726,9 +965,8 @@ func open_graph(resource: Resource, path: String = "", preferred_owner: Control 
 			if preferred_owner != null and records[key].owner != preferred_owner:
 				records[key].owner = preferred_owner
 				records[key].view.configure(preferred_owner, records[key].root, records[key].path, false)
-			document_window.select_document(key)
-			show_workspace()
-			records[key].owner._inspect(records[key].root, records[key].root)
+			dock_manager.focus_tab(key, true)
+			records[key].owner._inspect(records[key].root, records[key].root, false)
 			return records[key].view
 	var editor := preferred_owner if preferred_owner != null else owner_for_resource(resource)
 	var draft: Resource = resource
@@ -758,8 +996,7 @@ func open_graph(resource: Resource, path: String = "", preferred_owner: Control 
 	if not _runtime_snapshots.is_empty():
 		view.set_runtime_snapshots(_runtime_snapshots, _selected_runtime_actor)
 	_refresh_all()
-	show_workspace()
-	editor._inspect(draft, draft)
+	editor._inspect(draft, draft, false)
 	return view
 
 
@@ -767,8 +1004,45 @@ func _add_document(key: String) -> void:
 	_invalidate_scope_cache()
 	var record: Dictionary = records[key]
 	var icon_name := "AnimationTree" if record.kind == "fsm" else "VisualShader"
-	var icon := EditorInterface.get_base_control().get_theme_icon(icon_name, "EditorIcons")
-	document_window.add_document(key, record.view, _label(record), _tooltip(record), icon)
+	var icon := _editor_icon(icon_name)
+	var view: Control = record.view
+	var config := {
+		"tab_id": key,
+		"layout_role": ROLE_DOCUMENT,
+		"title": _clean_label(record),
+		"dirty": _record_dirty(record),
+		"tooltip": _tooltip(record),
+		"icon": icon,
+		"closable": true,
+		"is_document": true,
+		"content": view,
+		"default_size": Vector2i(1100, 800),
+		"min_size": Vector2i(480, 360),
+		"target_window_id": DockManager.MAIN_WINDOW_ID,
+		"target_role": ROLE_DOCUMENT,
+		"activate": true,
+		"show_window": true,
+		"on_close_requested": _on_document_close_requested,
+		"on_closed": _on_document_tab_closed,
+		"on_activated": _on_document_tab_activated,
+		"on_deactivated": _on_document_tab_deactivated,
+		"on_before_reparent": func() -> void:
+			if is_instance_valid(view) and view.has_method("prepare_for_reparent"):
+				view.prepare_for_reparent(),
+		"on_after_reparent": func() -> void:
+			if is_instance_valid(view) and view.has_method("after_reparent"):
+				view.after_reparent(),
+		"on_shortcut": _on_document_shortcut.bind(key),
+	}
+	# On first document open (before any saved layout places "document"), split left of Blackboard.
+	var main_win := dock_manager.get_main_window()
+	if is_instance_valid(main_win) and main_win.dock_tree.find_group_by_role(ROLE_DOCUMENT) == null and not dock_manager.has_saved_docked_placement(ROLE_DOCUMENT):
+		if main_win.dock_tree.find_group_by_role(ROLE_BLACKBOARD) != null:
+			config["target_role"] = ROLE_BLACKBOARD
+			config["split_zone"] = DockTree.Zone.LEFT
+			config["split_ratio"] = 0.73
+	dock_manager.register_or_open_tab(config)
+	_sync_titlebar_actions()
 
 
 func _new_owner() -> Control:
@@ -863,43 +1137,267 @@ func note_inspection(editor: Control, resource: Resource, context: Resource = nu
 
 func inspect_resource(editor: Control, resource: Resource, context: Resource = null, reveal: bool = true) -> void:
 	# Initial document setup happens before registration. The selected tab
-	# will open its properties once scoped editing/history routes are attached.
+	# only opens its top-left config drawer when reveal is explicitly true.
 	var key := _property_record_key(editor, resource, context)
 	if key.is_empty(): return
 	context = records[key].root
-	if document_window.current_document_key() != key:
+	if current_document_key() != key:
 		_sidebar_switching = true
-		document_window.select_document(key)
+		dock_manager.focus_tab(key, false)
 		_sidebar_switching = false
 	_bind_blackboard(records[key])
 	note_inspection(editor, resource, context)
 	_last_properties[key] = {"resource": resource, "context": context}
 	_ensure_property_panel()
+	property_panel.set_drawer_mode(true)
 	_inspection_depth += 1
-	property_panel.inspect_resource(editor, resource, context, reveal)
+	property_panel.inspect_resource(editor, resource, context, false)
 	_inspection_depth -= 1
+	if not reveal:
+		return
+	var target_drawer := _resolve_config_drawer(key, editor, resource)
+	if not is_instance_valid(target_drawer):
+		return
+	if is_instance_valid(_property_drawer) and _property_drawer != target_drawer:
+		_park_property_panel(true)
+	if not target_drawer.content_detached.is_connected(_on_drawer_content_detached):
+		target_drawer.content_detached.connect(_on_drawer_content_detached)
+	_property_drawer = target_drawer
+	if property_panel.has_method("prepare_for_reparent"):
+		property_panel.prepare_for_reparent()
+	target_drawer.open_content(
+		property_panel.drawer_title(),
+		property_panel.drawer_subtitle(),
+		property_panel,
+		property_panel.drawer_accent_color(),
+		true
+	)
+	if property_panel.has_method("after_reparent"):
+		property_panel.after_reparent()
+
+
+func _resolve_config_drawer(key: String, editor: Control, resource: Resource) -> Control:
+	var record: Dictionary = records.get(key, {})
+	if record.get("kind", "") == "blueprint":
+		var view: Control = record.get("view")
+		if is_instance_valid(view) and view.has_method("get_config_drawer"):
+			return view.get_config_drawer()
+	if is_instance_valid(editor) and editor.has_method("get_config_drawer"):
+		return editor.get_config_drawer(resource)
+	return null
+
+
+func _park_property_panel(close_host_drawer: bool = false) -> void:
+	var host := _property_drawer
+	_property_drawer = null
+	if is_instance_valid(host) and is_instance_valid(property_panel) and host.get_content() == property_panel:
+		if close_host_drawer:
+			host.close_drawer(false)
+		else:
+			host.detach_content()
+	if is_instance_valid(property_panel):
+		if property_panel.has_method("prepare_for_reparent"):
+			property_panel.prepare_for_reparent()
+		if is_instance_valid(property_panel.owner_editor) and property_panel.owner_editor.has_method("park_transition_viewer"):
+			property_panel.owner_editor.park_transition_viewer()
+		_park_tool_control(property_panel)
+
+
+func _on_drawer_content_detached(content: Control) -> void:
+	if content != property_panel or not is_instance_valid(property_panel):
+		return
+	_property_drawer = null
+	if property_panel.has_method("prepare_for_reparent"):
+		property_panel.prepare_for_reparent()
+	if is_instance_valid(property_panel.owner_editor) and property_panel.owner_editor.has_method("park_transition_viewer"):
+		property_panel.owner_editor.park_transition_viewer()
+	_park_tool_control(property_panel)
+
+
+func _on_property_header_changed(title: String, subtitle: String, accent: Color) -> void:
+	if is_instance_valid(_property_drawer) and is_instance_valid(property_panel) and _property_drawer.get_content() == property_panel:
+		_property_drawer.set_header(title, subtitle, accent)
 
 
 func _ensure_property_panel() -> void:
-	if is_instance_valid(property_panel) or not is_instance_valid(document_window): return
+	if is_instance_valid(property_panel): return
 	property_panel = PropertyPanel.new()
-	document_window.properties_page.add_child(property_panel)
+	property_panel.set_drawer_mode(true)
+	property_panel.custom_minimum_size.x = 280
+	property_panel.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	property_panel.size_flags_vertical = Control.SIZE_EXPAND_FILL
 	property_panel.inspection_requested.connect(_property_inspection_requested)
 	property_panel.save_requested.connect(_property_save_requested)
 	property_panel.undo_requested.connect(_property_undo_requested)
-	property_panel.reveal_requested.connect(func() -> void: document_window.sidebar_tabs.current_tab = 0)
+	property_panel.header_changed.connect(_on_property_header_changed)
+	property_panel.hide()
+	if is_instance_valid(_tool_parking):
+		_tool_parking.add_child(property_panel)
+
+	blackboard_host = MarginContainer.new()
+	blackboard_host.name = "BlackboardHost"
+	blackboard_host.custom_minimum_size.x = 300
+	blackboard_host.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	blackboard_host.size_flags_vertical = Control.SIZE_EXPAND_FILL
+	for side in ["left", "top", "right", "bottom"]:
+		blackboard_host.add_theme_constant_override("margin_" + side, 10)
 	_blackboard_placeholder = Label.new()
 	_blackboard_placeholder.text = "打开对象或 FSM 后，在这里编辑共享黑板。"
 	_blackboard_placeholder.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
-	document_window.blackboard_page.add_child(_blackboard_placeholder)
+	_blackboard_placeholder.theme_type_variation = "TimelineMutedLabel"
+	blackboard_host.add_child(_blackboard_placeholder)
+	if is_instance_valid(_tool_parking):
+		_tool_parking.add_child(blackboard_host)
+
+
+func _mount_initial_sidebar_panels() -> void:
+	if not is_instance_valid(dock_manager): return
+	open_blackboard_panel(false, false)
+
+
+func open_blackboard_panel(show_win: bool = true, activate_tab: bool = true) -> void:
+	_ensure_property_panel()
+	if not is_instance_valid(dock_manager): return
+	if dock_manager.has_tab(TAB_BLACKBOARD):
+		if activate_tab:
+			dock_manager.focus_tab(TAB_BLACKBOARD, show_win)
+		elif show_win:
+			var w := dock_manager.get_window_for_tab(TAB_BLACKBOARD)
+			if is_instance_valid(w): w.show_window(true)
+		_sync_sidebar_blackboard()
+		return
+	var config := {
+		"tab_id": TAB_BLACKBOARD,
+		"layout_role": ROLE_BLACKBOARD,
+		"title": "黑板",
+		"tooltip": "编辑当前对象配置的共享黑板字段并查看运行值。",
+		"icon": _editor_icon("Object"),
+		"closable": true,
+		"is_document": false,
+		"content": blackboard_host,
+		"default_size": Vector2i(380, 680),
+		"min_size": Vector2i(300, 300),
+		"target_window_id": DockManager.MAIN_WINDOW_ID,
+		"activate": activate_tab,
+		"show_window": show_win,
+		"on_before_reparent": func() -> void:
+			if is_instance_valid(active_blackboard) and active_blackboard.has_method("prepare_for_reparent"):
+				active_blackboard.prepare_for_reparent(),
+		"on_after_reparent": func() -> void:
+			if is_instance_valid(active_blackboard) and active_blackboard.has_method("after_reparent"):
+				active_blackboard.after_reparent(),
+		"on_closed": func() -> void:
+			_park_tool_control(blackboard_host),
+	}
+	var main_win := dock_manager.get_main_window()
+	if is_instance_valid(main_win) and not dock_manager.has_saved_docked_placement(ROLE_BLACKBOARD):
+		if main_win.dock_tree.find_group_by_role(ROLE_DOCUMENT) != null:
+			config["target_role"] = ROLE_DOCUMENT
+			config["split_zone"] = DockTree.Zone.RIGHT
+			config["split_ratio"] = 0.73
+	dock_manager.register_or_open_tab(config)
+	_sync_sidebar_blackboard()
+
+
+func _park_tool_control(control: Control) -> void:
+	if not is_instance_valid(control): return
+	control.hide()
+	if is_instance_valid(_tool_parking) and control.get_parent() != _tool_parking:
+		if control.get_parent() != null:
+			control.reparent(_tool_parking, false)
+		else:
+			_tool_parking.add_child(control)
+
+
+func _apply_default_layout() -> void:
+	if not is_instance_valid(dock_manager): return
+	var main := dock_manager.get_main_window()
+	if not is_instance_valid(main): return
+	var main_id := main.window_id
+
+	# Re-ensure Blackboard exists (in case the user closed it).
+	if not dock_manager.has_tab(TAB_BLACKBOARD):
+		open_blackboard_panel(false, false)
+
+	var doc_tabs: Array[String] = []
+	var floating_tabs: Array[String] = []
+	for tid in dock_manager.get_all_tab_ids():
+		if tid == TAB_BLACKBOARD:
+			continue
+		var tab := dock_manager.get_tab(tid)
+		if tab == null: continue
+		if tab.is_document:
+			doc_tabs.append(tid)
+		else:
+			floating_tabs.append(tid)
+
+	# 1. Undock all sub-editor & tool tabs to their own standalone windows.
+	for tid in floating_tabs:
+		dock_manager.undock_tab_to_window(tid)
+
+	# 2. Collapse all documents + Blackboard into a single group in main window.
+	var ordered_main: Array[String] = []
+	ordered_main.append_array(doc_tabs)
+	ordered_main.append(TAB_BLACKBOARD)
+
+	var base_gid := ""
+	for tid in ordered_main:
+		if base_gid.is_empty():
+			var groups := main.dock_tree.get_all_groups()
+			if not groups.is_empty():
+				base_gid = groups[0].node_id
+		if base_gid.is_empty():
+			dock_manager.dock_tab(tid, main_id, "", DockTree.Zone.CENTER)
+			var groups := main.dock_tree.get_all_groups()
+			if not groups.is_empty():
+				base_gid = groups[0].node_id
+		else:
+			var existing_grp := main.dock_tree.find_tab_group(tid)
+			if existing_grp == null or existing_grp.node_id != base_gid or dock_manager.get_window_for_tab(tid) != main:
+				dock_manager.dock_tab(tid, main_id, base_gid, DockTree.Zone.CENTER)
+
+	# 3. Split right for Blackboard (~73% docs / ~27% sidebar) when documents exist.
+	if not doc_tabs.is_empty():
+		var doc_grp := main.dock_tree.find_tab_group(doc_tabs[0])
+		var doc_gid := doc_grp.node_id if doc_grp != null else ""
+		dock_manager.dock_tab(TAB_BLACKBOARD, main_id, doc_gid, DockTree.Zone.RIGHT, -1, 0.73)
+		var bb_grp := main.dock_tree.find_tab_group(TAB_BLACKBOARD)
+		if bb_grp != null:
+			bb_grp.roles.clear()
+			bb_grp.add_role(ROLE_BLACKBOARD)
+			main.activate_tab_visual(bb_grp.node_id, TAB_BLACKBOARD)
+		doc_grp = main.dock_tree.find_tab_group(doc_tabs[0])
+		if doc_grp != null:
+			doc_grp.roles.clear()
+			doc_grp.add_role(ROLE_DOCUMENT)
+			var active_doc := current_document_key()
+			var focus_doc := active_doc if doc_tabs.has(active_doc) else doc_tabs[0]
+			dock_manager.focus_tab(focus_doc, true)
+	else:
+		var bb_grp := main.dock_tree.find_tab_group(TAB_BLACKBOARD)
+		if bb_grp != null:
+			bb_grp.roles.clear()
+			bb_grp.add_role(ROLE_BLACKBOARD)
+			main.activate_tab_visual(bb_grp.node_id, TAB_BLACKBOARD)
+
+	if main.visible:
+		main.show_window(true)
+	_sync_sidebar_blackboard()
+	_sync_titlebar_actions()
 
 
 func _park_active_blackboard() -> void:
 	if is_instance_valid(active_blackboard):
+		if active_blackboard.has_method("prepare_for_reparent"):
+			active_blackboard.prepare_for_reparent()
 		active_blackboard.hide()
 		var home: Control = _active_blackboard_home.get_ref() if _active_blackboard_home != null else null
 		if is_instance_valid(home):
-			if active_blackboard.get_parent() != home: active_blackboard.reparent(home)
+			if active_blackboard.get_parent() != home:
+				active_blackboard.reparent(home, false)
+			active_blackboard.owner = null
+			if active_blackboard.has_method("after_reparent"):
+				active_blackboard.after_reparent()
 		else:
 			active_blackboard.queue_free()
 	active_blackboard = null
@@ -908,22 +1406,292 @@ func _park_active_blackboard() -> void:
 
 
 func _bind_blackboard(record: Dictionary) -> void:
+	_ensure_property_panel()
 	var view: Control = record.owner if record.kind == "fsm" else record.view
 	var panel: Control = view.blackboard_panel
 	if panel == active_blackboard and is_instance_valid(panel): return
 	_park_active_blackboard()
-	if not is_instance_valid(panel) or not is_instance_valid(view.blackboard_home): return
+	if not is_instance_valid(panel) or not is_instance_valid(view.blackboard_home) or not is_instance_valid(blackboard_host): return
 	active_blackboard = panel
 	_active_blackboard_home = weakref(view.blackboard_home)
-	panel.reparent(document_window.blackboard_page)
+	if panel.has_method("prepare_for_reparent"):
+		panel.prepare_for_reparent()
+	if panel.get_parent() != blackboard_host:
+		if panel.get_parent() != null:
+			panel.reparent(blackboard_host, false)
+		else:
+			blackboard_host.add_child(panel)
+	panel.owner = null
+	panel.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	panel.size_flags_vertical = Control.SIZE_EXPAND_FILL
 	panel.show()
+	if panel.has_method("after_reparent"):
+		panel.after_reparent()
 	if is_instance_valid(_blackboard_placeholder): _blackboard_placeholder.hide()
 
 
 func _sync_sidebar_blackboard() -> void:
-	var key: String = document_window.current_document_key()
+	var key: String = current_document_key()
 	if records.has(key): _bind_blackboard(records[key])
 	else: _park_active_blackboard()
+
+
+func _host_window_for_editor(editor: Control) -> Window:
+	if is_instance_valid(dock_manager):
+		var active_key := current_document_key()
+		if not active_key.is_empty() and records.has(active_key) and records[active_key].owner == editor:
+			var w := dock_manager.get_window_for_tab(active_key)
+			if is_instance_valid(w): return w
+		for key in records:
+			if records[key].owner == editor:
+				var w := dock_manager.get_window_for_tab(String(key))
+				if is_instance_valid(w): return w
+	return document_window
+
+
+func _on_active_document_changed(key: String) -> void:
+	_sync_titlebar_actions()
+	if key.is_empty() or not records.has(key):
+		_park_active_blackboard()
+		_refresh_property_panel()
+		return
+	_selected(key)
+
+
+func _on_active_tab_changed(_tab_id: String) -> void:
+	_sync_titlebar_actions()
+
+
+func _on_document_tab_activated(key: String) -> void:
+	if records.has(key) and current_document_key() == key:
+		_sync_titlebar_actions()
+
+
+func _on_document_tab_deactivated(key: String) -> void:
+	if not records.has(key): return
+	var record: Dictionary = records[key]
+	if record.kind == "fsm" and is_instance_valid(record.owner):
+		if is_instance_valid(record.owner.preview):
+			record.owner.preview.release_camera()
+		if is_instance_valid(_property_drawer) and _property_drawer == record.owner.config_drawer:
+			_park_property_panel(true)
+		elif record.owner.has_method("close_config_drawer"):
+			record.owner.close_config_drawer(false)
+	elif record.kind == "blueprint" and is_instance_valid(record.view):
+		var bp_drawer: Control = record.view.get_config_drawer() if record.view.has_method("get_config_drawer") else null
+		if is_instance_valid(_property_drawer) and _property_drawer == bp_drawer:
+			_park_property_panel(true)
+		elif record.view.has_method("close_config_drawer"):
+			record.view.close_config_drawer()
+
+
+func _on_document_close_requested(key: String) -> bool:
+	if not records.has(key): return true
+	if not _record_dirty(records[key]):
+		return true
+	request_close(key)
+	return false
+
+
+func _on_document_tab_closed(key: String) -> void:
+	_finalize_close_record(key)
+
+
+func _on_document_shortcut(event: InputEventKey, key: String) -> bool:
+	if not records.has(key): return false
+	var code := event.keycode
+	if code == KEY_S:
+		if event.shift_pressed:
+			save_all()
+		else:
+			save_record(key)
+		return true
+	if code in [KEY_Z, KEY_Y]:
+		undo_record(key, code == KEY_Y or event.shift_pressed)
+		return true
+	if code == KEY_W and not event.shift_pressed:
+		dock_manager.close_tab(key, false)
+		return true
+	if code == KEY_K and event.shift_pressed:
+		var record: Dictionary = records[key]
+		if record.kind == "fsm" and is_instance_valid(record.owner):
+			record.owner.validate_document()
+			return true
+		if record.kind == "blueprint" and is_instance_valid(record.view) and record.view.has_method("handle_shortcut"):
+			return record.view.handle_shortcut(event)
+	return false
+
+
+func _handle_workspace_shortcut(event: InputEventKey, _active_tab_id: String = "") -> bool:
+	var key := current_document_key()
+	var code := event.keycode
+	if code == KEY_S:
+		if event.shift_pressed:
+			save_all()
+			return true
+		if not key.is_empty():
+			save_record(key)
+			return true
+	if code in [KEY_Z, KEY_Y]:
+		if not key.is_empty():
+			undo_record(key, code == KEY_Y or event.shift_pressed)
+			return true
+	if code == KEY_K and event.shift_pressed and not key.is_empty() and records.has(key):
+		var record: Dictionary = records[key]
+		if record.kind == "fsm" and is_instance_valid(record.owner):
+			record.owner.validate_document()
+			return true
+		if record.kind == "blueprint" and is_instance_valid(record.view) and record.view.has_method("handle_shortcut"):
+			return record.view.handle_shortcut(event)
+	return false
+
+
+# --- Per-FSM Sub-Editor Dock Hosting API ---
+
+func owner_tab_key(editor: Control) -> String:
+	for key in records:
+		if records[key].kind == "fsm" and records[key].owner == editor:
+			return String(key)
+	for key in records:
+		if records[key].owner == editor:
+			return String(key)
+	return "mem:%d" % editor.get_instance_id()
+
+
+func open_sub_editor_tab(editor: Control, kind: String, content: Control, tab_title: String, layout_role: String, default_size: Vector2i, p_min_size: Vector2i, callbacks: Dictionary = {}) -> String:
+	if not is_instance_valid(dock_manager) or not is_instance_valid(content):
+		return ""
+	var tab_id := "fsm_%s:%s" % [kind, owner_tab_key(editor)]
+	var icon_name := "Animation" if kind == "action" else "AnimationNodeBlendSpace2D" if kind == "blend" else "Script"
+	var config := {
+		"tab_id": tab_id,
+		"layout_role": layout_role,
+		"title": tab_title,
+		"dirty": editor_is_dirty(editor) if is_instance_valid(editor) else false,
+		"tooltip": String(callbacks.get("tooltip", tab_title)),
+		"icon": _editor_icon(icon_name),
+		"closable": true,
+		"is_document": false,
+		"content": content,
+		"default_size": default_size,
+		"min_size": p_min_size,
+		"activate": true,
+		"show_window": true,
+	}
+	for cb_key in ["on_activated", "on_deactivated", "on_before_reparent", "on_after_reparent", "on_shortcut", "on_closed", "on_close_requested"]:
+		if callbacks.has(cb_key) and callbacks[cb_key] is Callable:
+			config[cb_key] = callbacks[cb_key]
+	dock_manager.open_tab_in_role_or_standalone(config)
+	return tab_id
+
+
+func update_sub_editor_tab(tab_id: String, tab_title: String, p_dirty: bool, tooltip: String = "") -> void:
+	if not is_instance_valid(dock_manager) or tab_id.is_empty() or not dock_manager.has_tab(tab_id):
+		return
+	dock_manager.set_tab_title(tab_id, tab_title)
+	dock_manager.set_tab_dirty(tab_id, p_dirty)
+	if not tooltip.is_empty():
+		dock_manager.set_tab_tooltip(tab_id, tooltip)
+
+
+func close_sub_editor_tab(tab_id: String, force: bool = true) -> void:
+	if not is_instance_valid(dock_manager) or tab_id.is_empty() or not dock_manager.has_tab(tab_id):
+		return
+	if force:
+		dock_manager.close_tab(tab_id, true)
+	else:
+		dock_manager.close_tab(tab_id, false)
+
+
+func get_sub_editor_window(tab_id: String) -> Window:
+	if not is_instance_valid(dock_manager) or tab_id.is_empty():
+		return null
+	return dock_manager.get_window_for_tab(tab_id)
+
+
+func is_sub_editor_open(tab_id: String) -> bool:
+	return is_instance_valid(dock_manager) and not tab_id.is_empty() and dock_manager.has_tab(tab_id)
+
+
+# --- Global Dockable Tool Panels (Entity Monitor & Input Map) ---
+
+func open_entity_monitor(preferred_actor_key: String = "") -> Control:
+	if not is_instance_valid(dock_manager): return null
+	if not is_instance_valid(entity_monitor_panel):
+		entity_monitor_panel = EntityMonitor.create_panel(false)
+		entity_monitor_panel.actor_selected.connect(func(actor_key: String) -> void:
+			runtime_actor_selected.emit(actor_key))
+		entity_monitor_panel.open_fsm_requested.connect(open_runtime_actor_fsm)
+		entity_monitor_panel.open_blueprint_requested.connect(open_runtime_actor_blueprint)
+		_park_tool_control(entity_monitor_panel)
+	if not _runtime_snapshots.is_empty():
+		var target_key := preferred_actor_key if not preferred_actor_key.is_empty() else _selected_runtime_actor
+		entity_monitor_panel.set_runtime_snapshots(_runtime_snapshots, target_key)
+	elif not preferred_actor_key.is_empty():
+		entity_monitor_panel.select_actor(preferred_actor_key, false)
+	dock_manager.open_tab_in_role_or_standalone({
+		"tab_id": TAB_ENTITY_MONITOR,
+		"layout_role": ROLE_ENTITY_MONITOR,
+		"title": "实体运行监控",
+		"tooltip": "查看选中运行实体的属性、共享黑板、蓝图变量、Tag、系统状态、Buff 与 FSM 历史。",
+		"icon": _editor_icon("Debug"),
+		"closable": true,
+		"is_document": false,
+		"content": entity_monitor_panel,
+		"default_size": Vector2i(620, 760),
+		"min_size": Vector2i(460, 500),
+		"on_before_reparent": func() -> void:
+			if is_instance_valid(entity_monitor_panel): entity_monitor_panel.prepare_for_reparent(),
+		"on_after_reparent": func() -> void:
+			if is_instance_valid(entity_monitor_panel): entity_monitor_panel.after_reparent(),
+		"on_shortcut": func(event: InputEventKey) -> bool:
+			return is_instance_valid(entity_monitor_panel) and entity_monitor_panel.handle_shortcut(event),
+		"on_closed": func() -> void:
+			_park_tool_control(entity_monitor_panel),
+	})
+	entity_monitor_panel.refresh_now()
+	return entity_monitor_panel
+
+
+func get_entity_monitor_window() -> Window:
+	if not is_instance_valid(dock_manager): return null
+	return dock_manager.get_window_for_tab(TAB_ENTITY_MONITOR)
+
+
+func open_input_map_editor() -> Control:
+	if not is_instance_valid(dock_manager): return null
+	if not is_instance_valid(input_map_panel):
+		input_map_panel = InputMapEditor.create_panel()
+		input_map_panel.external_shortcut_routing = true
+		input_map_panel.input_map_changed.connect(func() -> void: input_map_changed.emit())
+		_park_tool_control(input_map_panel)
+	input_map_panel.reload_from_disk(false)
+	dock_manager.open_tab_in_role_or_standalone({
+		"tab_id": TAB_INPUT_MAP,
+		"layout_role": ROLE_INPUT_MAP,
+		"title": "按键映射表",
+		"tooltip": "配置项目默认逻辑按键映射（自动保存至 res://data/projectx_input_map.json）。",
+		"icon": _editor_icon("InputEventKey"),
+		"closable": true,
+		"is_document": false,
+		"content": input_map_panel,
+		"default_size": Vector2i(660, 480),
+		"min_size": Vector2i(580, 420),
+		"on_before_reparent": func() -> void:
+			if is_instance_valid(input_map_panel): input_map_panel.prepare_for_reparent(),
+		"on_after_reparent": func() -> void:
+			if is_instance_valid(input_map_panel): input_map_panel.after_reparent(),
+		"on_shortcut": func(event: InputEventKey) -> bool:
+			return is_instance_valid(input_map_panel) and input_map_panel.handle_shortcut(event),
+		"on_closed": func() -> void:
+			_park_tool_control(input_map_panel),
+	})
+	return input_map_panel
+
+
+func get_input_map_window() -> Window:
+	if not is_instance_valid(dock_manager): return null
+	return dock_manager.get_window_for_tab(TAB_INPUT_MAP)
 
 
 func _property_record_key(editor: Control, resource: Resource, context: Resource = null) -> String:
@@ -1032,6 +1800,7 @@ func _refresh_property_panel() -> void:
 			owner_is_open = true
 			break
 	if not owner_is_open or (resource != null and _property_record_key(editor, resource, property_panel.inspection_context).is_empty()):
+		_park_property_panel(true)
 		property_panel.clear_owner(editor)
 
 
@@ -1218,10 +1987,14 @@ func _refresh_all() -> void:
 		if record.kind == "blueprint":
 			record.view.refresh_view()
 			_remember_schema(record)
-		document_window.set_document_label(key, _label(record), _tooltip(record))
+		if is_instance_valid(dock_manager) and dock_manager.has_tab(key):
+			dock_manager.set_tab_title(key, _clean_label(record))
+			dock_manager.set_tab_dirty(key, _record_dirty(record))
+			dock_manager.set_tab_tooltip(key, _tooltip(record))
 	_syncing = false
 	_refresh_property_panel()
 	_sync_sidebar_blackboard()
+	_sync_titlebar_actions()
 
 
 func _remember_schema(record: Dictionary) -> void:
@@ -1259,9 +2032,13 @@ func save_record(key: String) -> bool:
 	if record.kind == "blueprint" and record.path.is_empty() and record.owner.prefab_binding != null:
 		return save_prefab_editor(record.owner)
 	if record.path.is_empty():
+		if not is_instance_valid(_save_dialog):
+			return false
 		_save_dialog.filters = PackedStringArray(["*.tscn ; Object Prefab"]) if record.owner.prefab_binding != null and record.kind == "fsm" else PackedStringArray(["*.tres ; ProjectX Resource"])
 		_pending_save = key
 		_save_dialog.current_file = "entity.tscn" if record.kind == "fsm" and record.owner.prefab_binding != null else "fsm.tres" if record.kind == "fsm" else "blueprint.tres"
+		var host_win := dock_manager.get_window_for_tab(key) if is_instance_valid(dock_manager) else document_window
+		_reparent_dialog_to_window(_save_dialog, host_win)
 		_save_dialog.popup_centered_ratio(0.6)
 		return false
 	if record.kind == "fsm":
@@ -1363,7 +2140,9 @@ func request_close(key: String) -> void:
 		return
 	_pending_close = key
 	var record: Dictionary = records[key]
-	_close_dialog.dialog_text = "「%s」有未保存修改。是否保存后关闭？" % _label(record).trim_prefix("* ")
+	_close_dialog.dialog_text = "「%s」有未保存修改。是否保存后关闭？" % _clean_label(record)
+	var host_win := dock_manager.get_window_for_tab(key) if is_instance_valid(dock_manager) else document_window
+	_reparent_dialog_to_window(_close_dialog, host_win)
 	_close_dialog.popup_centered()
 
 
@@ -1419,23 +2198,48 @@ func _revert_preserving_views(resource: Resource, excluded_key: String, fallback
 
 func _close_record(key: String) -> void:
 	if not records.has(key): return
+	if is_instance_valid(dock_manager) and dock_manager.has_tab(key):
+		dock_manager.remove_tab(key, false)
+	_finalize_close_record(key)
+
+
+func _finalize_close_record(key: String) -> void:
+	if not records.has(key): return
 	var record: Dictionary = records[key]
 	var view: Control = record.owner if record.kind == "fsm" else record.view
+	var content: Control = record.view
 	if active_blackboard == view.blackboard_panel: _park_active_blackboard()
-	var content: Control = document_window.remove_document(key)
 	records.erase(key)
 	_last_properties.erase(key)
+	if record.kind == "fsm":
+		if is_instance_valid(record.owner):
+			if is_instance_valid(_property_drawer) and (_property_drawer == record.owner.config_drawer \
+					or (is_instance_valid(record.owner._action_page) and _property_drawer == record.owner._action_page.get_config_drawer())):
+				_park_property_panel(true)
+			record.owner.close_config_drawer(false)
+			record.owner.close_config_drawer(true)
+			record.owner._close_action_window()
+			record.owner._close_blend_window()
+			record.owner.close_condition_window()
+		if is_instance_valid(content):
+			if content.get_parent() != self:
+				if content.get_parent() != null:
+					content.reparent(self, false)
+				else:
+					add_child(content)
+			content.hide()
+	elif is_instance_valid(content):
+		var bp_drawer: Control = content.get_config_drawer() if content.has_method("get_config_drawer") else null
+		if is_instance_valid(_property_drawer) and _property_drawer == bp_drawer:
+			_park_property_panel(true)
+		if content.has_method("close_config_drawer"):
+			content.close_config_drawer()
+		content.queue_free()
 	_refresh_property_panel()
 	_sync_sidebar_blackboard()
-	if record.kind == "fsm":
-		record.owner._close_action_window()
-		record.owner._close_blend_window()
-		record.owner.close_condition_window()
-		add_child(content)
-		content.hide()
-	elif is_instance_valid(content): content.queue_free()
 	_prune_closed_owners_and_store()
 	_invalidate_scope_cache()
+	_sync_titlebar_actions()
 	_pending_close = ""
 
 
@@ -1479,10 +2283,25 @@ func _prune_closed_owners_and_store() -> void:
 
 
 func _window_hidden() -> void:
+	_park_property_panel(true)
+	var main := dock_manager.get_main_window() if is_instance_valid(dock_manager) else null
 	for record in records.values():
-		if record.kind == "fsm":
-			record.owner.preview.playing = false
-			record.owner.preview.release_camera()
+		if record.kind == "fsm" and is_instance_valid(record.owner):
+			if record.owner.has_method("close_config_drawer"):
+				record.owner.close_config_drawer(false)
+			if is_instance_valid(record.owner.preview):
+				record.owner.preview.playing = false
+				record.owner.preview.release_camera()
+			if is_instance_valid(record.owner._shared_transition_viewer):
+				record.owner._shared_transition_viewer.playing = false
+				record.owner._shared_transition_viewer.release_camera()
+		elif record.kind == "blueprint" and is_instance_valid(record.view) and record.view.has_method("close_config_drawer"):
+			record.view.close_config_drawer()
+	if is_instance_valid(main) and is_instance_valid(dock_manager):
+		for tid in main.dock_tree.get_all_tab_ids():
+			var tab := dock_manager.get_tab(tid)
+			if tab != null and is_instance_valid(tab.content) and tab.content.has_method("suspend_preview"):
+				tab.content.suspend_preview(true)
 
 
 func _key(kind: String, path: String, resource: Resource) -> String:
@@ -1493,10 +2312,14 @@ func _same_path(first: String, second: String, first_resource: Resource, second_
 	return Store.file_key(first) == Store.file_key(second) if not first.is_empty() and not second.is_empty() else first_resource == second_resource
 
 
-func _label(record: Dictionary) -> String:
+func _clean_label(record: Dictionary) -> String:
 	var name: String = record.path.get_file() if not record.path.is_empty() else record.root.display_name if record.root is Profile or record.root is Graph else "FSM"
 	if name.is_empty(): name = "未保存 FSM" if record.kind == "fsm" else "未保存蓝图"
-	return ("* " if _record_dirty(record) else "") + name
+	return name
+
+
+func _label(record: Dictionary) -> String:
+	return ("* " if _record_dirty(record) else "") + _clean_label(record)
 
 
 func _tooltip(record: Dictionary) -> String:
@@ -1506,6 +2329,8 @@ func _tooltip(record: Dictionary) -> String:
 func set_runtime_snapshots(actors: Array, selected_actor_key: String = "") -> void:
 	_runtime_snapshots = actors.duplicate(true)
 	_selected_runtime_actor = selected_actor_key
+	if is_instance_valid(entity_monitor_panel):
+		entity_monitor_panel.set_runtime_snapshots(_runtime_snapshots, _selected_runtime_actor)
 	for editor in owners:
 		if is_instance_valid(editor) and editor.has_method("set_runtime_snapshots"):
 			editor.set_runtime_snapshots(_runtime_snapshots, _selected_runtime_actor)
@@ -1516,6 +2341,8 @@ func set_runtime_snapshots(actors: Array, selected_actor_key: String = "") -> vo
 
 func select_runtime_actor(actor_key: String) -> void:
 	_selected_runtime_actor = actor_key
+	if is_instance_valid(entity_monitor_panel):
+		entity_monitor_panel.select_actor(actor_key, false)
 	for editor in owners:
 		if is_instance_valid(editor) and editor.has_method("select_runtime_actor"):
 			editor.select_runtime_actor(actor_key)

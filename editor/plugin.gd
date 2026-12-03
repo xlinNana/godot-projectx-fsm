@@ -9,9 +9,7 @@ const BlueprintBehavior = preload("res://addons/projectx_blueprint/interval_beha
 const BlueprintGraph = preload("res://addons/projectx_blueprint/graph_definition.gd")
 ## Labels and enum captions are localized without changing stored resources.
 const InspectorLocalization = preload("res://addons/projectx_fsm/editor/inspector_localization.gd")
-const InputMapEditorWindow = preload("res://addons/projectx_fsm/editor/input_map_editor.gd")
 const InputMapExport = preload("res://addons/projectx_fsm/editor/input_map_export_plugin.gd")
-const EntityMonitorWindow = preload("res://addons/projectx_blueprint/debug/entity_monitor_window.gd")
 var panel: Control
 var inspector_localization: EditorInspectorPlugin
 var prefab_inspector: EditorInspectorPlugin
@@ -19,11 +17,13 @@ var _prefab_test: RefCounted
 var _native_save_pending: bool = false
 var _pending_scene_saves: PackedStringArray = []
 var blackboard_debugger: EditorDebuggerPlugin
-var entity_monitor_window: Window
+var entity_monitor_window: Window:
+	get: return workspace.get_entity_monitor_window() if is_instance_valid(workspace) else null
 var workspace: Node
 var prefab_context_menu: EditorContextMenuPlugin
 var prefab_generation_dialog: ConfirmationDialog
-var input_map_window: Window
+var input_map_window: Window:
+	get: return workspace.get_input_map_window() if is_instance_valid(workspace) else null
 var _input_map_exporter: EditorExportPlugin
 var _pending_generated_prefab_path: String = ""
 var _pending_generated_entity_path: NodePath = NodePath(".")
@@ -80,31 +80,20 @@ func _ensure_workspace() -> void:
 	workspace.undo_manager = get_undo_redo()
 	workspace.runtime_actor_selected.connect(_on_editor_actor_selected)
 	workspace.entity_monitor_requested.connect(open_entity_monitor)
+	workspace.input_map_changed.connect(_notify_input_map_changed)
 	add_child(workspace)
 
 
 func open_entity_monitor(preferred_actor_key: String = "") -> void:
-	if not is_instance_valid(entity_monitor_window):
-		entity_monitor_window = EntityMonitorWindow.new()
-		entity_monitor_window.actor_selected.connect(_on_editor_actor_selected)
-		entity_monitor_window.open_fsm_requested.connect(func(actor: Dictionary) -> void:
-			if is_instance_valid(workspace): workspace.open_runtime_actor_fsm(actor))
-		entity_monitor_window.open_blueprint_requested.connect(func(actor: Dictionary) -> void:
-			if is_instance_valid(workspace): workspace.open_runtime_actor_blueprint(actor))
-		EditorInterface.get_base_control().add_child(entity_monitor_window)
+	_ensure_workspace()
 	if blackboard_debugger != null:
-		entity_monitor_window.set_runtime_snapshots(blackboard_debugger.get_actors(), preferred_actor_key if not preferred_actor_key.is_empty() else blackboard_debugger.selected_actor_key)
-	entity_monitor_window.show_monitor(preferred_actor_key)
+		workspace.set_runtime_snapshots(blackboard_debugger.get_actors(), preferred_actor_key if not preferred_actor_key.is_empty() else blackboard_debugger.selected_actor_key)
+	workspace.open_entity_monitor(preferred_actor_key)
 
 
 func open_input_map_editor() -> void:
-	if not is_instance_valid(input_map_window):
-		input_map_window = InputMapEditorWindow.new()
-		input_map_window.input_map_changed.connect(_notify_input_map_changed)
-		EditorInterface.get_base_control().add_child(input_map_window)
-	input_map_window.refresh()
-	input_map_window.popup_centered(Vector2i(660, 480))
-	input_map_window.grab_focus()
+	_ensure_workspace()
+	workspace.open_input_map_editor()
 
 
 func _notify_input_map_changed() -> void:
@@ -117,18 +106,11 @@ func _exit_tree() -> void:
 	remove_tool_menu_item("FSM / 蓝图编辑器")
 	remove_tool_menu_item("实体运行监控")
 	remove_tool_menu_item("按键映射表")
-	Engine.remove_meta(&"projectx_input_map_open_editor")
+	if Engine.has_meta(&"projectx_input_map_open_editor"):
+		Engine.remove_meta(&"projectx_input_map_open_editor")
 	if _input_map_exporter != null:
 		remove_export_plugin(_input_map_exporter)
 		_input_map_exporter = null
-	if is_instance_valid(entity_monitor_window):
-		entity_monitor_window.hide()
-		entity_monitor_window.queue_free()
-	entity_monitor_window = null
-	if is_instance_valid(input_map_window):
-		input_map_window.hide()
-		input_map_window.queue_free()
-	input_map_window = null
 	_pending_generated_prefab_path = ""
 	_generated_prefab_scan_started = false
 	if prefab_context_menu != null:
@@ -149,6 +131,7 @@ func _exit_tree() -> void:
 		remove_inspector_plugin(inspector_localization)
 		inspector_localization = null
 	if is_instance_valid(workspace): workspace.queue_free()
+	workspace = null
 
 
 func _has_main_screen() -> bool:
@@ -235,8 +218,6 @@ func _inspector_edited(property: StringName) -> void:
 func _runtime_snapshots_changed(snapshots: Array) -> void:
 	var raw_key: Variant = blackboard_debugger.get("selected_actor_key") if blackboard_debugger != null else ""
 	var selected_key: String = String(raw_key) if raw_key != null else ""
-	if is_instance_valid(entity_monitor_window):
-		entity_monitor_window.set_runtime_snapshots(snapshots, selected_key)
 	if is_instance_valid(workspace) and workspace.has_method("set_runtime_snapshots"):
 		workspace.set_runtime_snapshots(snapshots, selected_key)
 	else:
@@ -248,8 +229,6 @@ func _runtime_snapshots_changed(snapshots: Array) -> void:
 
 
 func _runtime_actor_changed(actor_key: String) -> void:
-	if is_instance_valid(entity_monitor_window):
-		entity_monitor_window.select_actor(actor_key, false)
 	if is_instance_valid(workspace):
 		workspace.select_runtime_actor(actor_key)
 

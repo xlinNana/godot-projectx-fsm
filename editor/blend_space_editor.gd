@@ -6,6 +6,7 @@ const Canvas = preload("res://addons/projectx_fsm/editor/blend_space_canvas.gd")
 const Preview = preload("res://addons/projectx_fsm/editor/animation_preview.gd")
 const Catalog = preload("res://addons/projectx_fsm/editor/animation_catalog.gd")
 const Signature = preload("res://addons/projectx_fsm/editor/document_signature.gd")
+const WorkspaceTheme = preload("res://addons/projectx_fsm/editor/timeline_theme.gd")
 const Point = preload("res://addons/projectx_fsm/resources/blend_point_2d.gd")
 signal timeline_requested
 signal save_requested
@@ -32,43 +33,119 @@ var _parameter_keys: Array[StringName] = []
 var _animation_names := PackedStringArray()
 var _delete: Button
 var _refresh_elapsed := 0.0
+var _split: HSplitContainer
+var _right_split: VSplitContainer
+var _settings_scroll: ScrollContainer
+var _was_playing_before_suspend: bool = false
+var _saved_split_offset: int = 0
+var _saved_right_split_offset: int = 0
+var _saved_scroll: Vector2i = Vector2i.ZERO
+var _has_reparent_state: bool = false
+var _reparent_revision: int = 0
+
+
+func _init() -> void:
+	size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	size_flags_vertical = Control.SIZE_EXPAND_FILL
 
 
 func _ready() -> void:
 	size_flags_horizontal = Control.SIZE_EXPAND_FILL
 	size_flags_vertical = Control.SIZE_EXPAND_FILL
+	theme = WorkspaceTheme.workspace()
+	add_theme_constant_override("separation", 0)
+	if not visibility_changed.is_connected(_on_visibility_changed):
+		visibility_changed.connect(_on_visibility_changed)
+
+	var toolbar_strip := PanelContainer.new()
+	toolbar_strip.name = "BlendToolbarStrip"
+	toolbar_strip.theme_type_variation = "ToolbarStrip"
+	add_child(toolbar_strip)
 	var toolbar := HFlowContainer.new()
-	add_child(toolbar)
-	_button(toolbar, "保存 FSM", "SaveBlendSpace", func() -> void: save_requested.emit())
-	_button(toolbar, "撤销", "UndoBlendSpace", func() -> void: undo_requested.emit(false))
-	_button(toolbar, "重做", "RedoBlendSpace", func() -> void: undo_requested.emit(true))
-	_button(toolbar, "编辑动作时间轴", "EditBlendTimeline", func() -> void: timeline_requested.emit())
+	toolbar.add_theme_constant_override("h_separation", 4)
+	toolbar.add_theme_constant_override("v_separation", 4)
+	toolbar_strip.add_child(toolbar)
+	_button(toolbar, "保存 FSM", "SaveBlendSpace", func() -> void: save_requested.emit(), "TimelinePrimaryButton")
+	var sep1 := VSeparator.new()
+	sep1.size_flags_vertical = Control.SIZE_SHRINK_CENTER
+	sep1.custom_minimum_size.y = 18
+	toolbar.add_child(sep1)
+	_button(toolbar, "撤销", "UndoBlendSpace", func() -> void: undo_requested.emit(false), "ToolbarButton")
+	_button(toolbar, "重做", "RedoBlendSpace", func() -> void: undo_requested.emit(true), "ToolbarButton")
+	var sep2 := VSeparator.new()
+	sep2.size_flags_vertical = Control.SIZE_SHRINK_CENTER
+	sep2.custom_minimum_size.y = 18
+	toolbar.add_child(sep2)
+	_button(toolbar, "编辑动作时间轴", "EditBlendTimeline", func() -> void: timeline_requested.emit(), "ToolbarButton")
+
+	var outer_margin := MarginContainer.new()
+	outer_margin.name = "BlendEditorBodyMargin"
+	outer_margin.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	outer_margin.size_flags_vertical = Control.SIZE_EXPAND_FILL
+	for side in ["left", "top", "right", "bottom"]:
+		outer_margin.add_theme_constant_override("margin_" + side, 12)
+	add_child(outer_margin)
+
+	var body_stack := VBoxContainer.new()
+	body_stack.add_theme_constant_override("separation", 10)
+	body_stack.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	body_stack.size_flags_vertical = Control.SIZE_EXPAND_FILL
+	outer_margin.add_child(body_stack)
+
 	var split := HSplitContainer.new()
+	_split = split
+	split.size_flags_horizontal = Control.SIZE_EXPAND_FILL
 	split.size_flags_vertical = Control.SIZE_EXPAND_FILL
-	add_child(split)
+	split.add_theme_constant_override("separation", 10)
+	body_stack.add_child(split)
+
 	var scroll := ScrollContainer.new()
-	scroll.custom_minimum_size.x = 300
+	_settings_scroll = scroll
+	scroll.custom_minimum_size.x = 310
+	scroll.size_flags_vertical = Control.SIZE_EXPAND_FILL
 	scroll.horizontal_scroll_mode = ScrollContainer.SCROLL_MODE_DISABLED
 	split.add_child(scroll)
+
 	var settings := VBoxContainer.new()
 	settings.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	settings.add_theme_constant_override("separation", 10)
 	scroll.add_child(settings)
-	_x_parameter = _parameter(settings, "X 黑板参数", "BlendXParameter", true)
-	_y_parameter = _parameter(settings, "Y 黑板参数", "BlendYParameter", false)
+
+	var axes_card := PanelContainer.new()
+	axes_card.name = "BlendAxesCard"
+	axes_card.theme_type_variation = "SurfaceCard"
+	settings.add_child(axes_card)
+	var axes_box := VBoxContainer.new()
+	axes_box.add_theme_constant_override("separation", 8)
+	axes_card.add_child(axes_box)
+	_section_title(axes_box, "坐标轴与范围")
+	_x_parameter = _parameter(axes_box, "X 黑板参数", "BlendXParameter", true)
+	_y_parameter = _parameter(axes_box, "Y 黑板参数", "BlendYParameter", false)
 	var bounds := GridContainer.new()
 	bounds.columns = 2
-	settings.add_child(bounds)
+	bounds.add_theme_constant_override("h_separation", 8)
+	bounds.add_theme_constant_override("v_separation", 6)
+	axes_box.add_child(bounds)
 	for label in ["X 最小值", "Y 最小值", "X 最大值", "Y 最大值"]:
 		var spin := _number(bounds, label, label)
 		_bounds.append(spin)
 		spin.value_changed.connect(func(_value: float) -> void: _commit_bounds())
-	_label(settings, "动画采样点")
+
+	var points_card := PanelContainer.new()
+	points_card.name = "BlendPointsCard"
+	points_card.theme_type_variation = "SurfaceCard"
+	settings.add_child(points_card)
+	var points_box := VBoxContainer.new()
+	points_box.add_theme_constant_override("separation", 8)
+	points_card.add_child(points_box)
+	_section_title(points_box, "动画采样点")
 	_point_choice = OptionButton.new()
 	_point_choice.name = "BlendPointChoice"
 	_point_choice.item_selected.connect(func(index: int) -> void: _select_point(index))
-	settings.add_child(_point_choice)
+	points_box.add_child(_point_choice)
 	var point_row := HBoxContainer.new()
-	settings.add_child(point_row)
+	point_row.add_theme_constant_override("separation", 8)
+	points_box.add_child(point_row)
 	_point_x = _number(point_row, "X", "BlendPointX")
 	_point_y = _number(point_row, "Y", "BlendPointY")
 	_point_x.value_changed.connect(func(_value: float) -> void: _move_point(_selected, Vector2(_point_x.value, _point_y.value)))
@@ -76,24 +153,52 @@ func _ready() -> void:
 	_animation_choice = OptionButton.new()
 	_animation_choice.name = "BlendPointAnimation"
 	_animation_choice.item_selected.connect(_bind_animation)
-	settings.add_child(_animation_choice)
+	points_box.add_child(_animation_choice)
 	var actions := HBoxContainer.new()
-	settings.add_child(actions)
-	_button(actions, "添加采样点", "AddBlendPoint", _add_point)
-	_delete = _button(actions, "删除采样点", "DeleteBlendPoint", _delete_point)
+	actions.add_theme_constant_override("separation", 8)
+	points_box.add_child(actions)
+	var add_btn := _button(actions, "添加采样点", "AddBlendPoint", _add_point, "TimelinePrimaryButton")
+	add_btn.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	_delete = _button(actions, "删除采样点", "DeleteBlendPoint", _delete_point, "DangerButton")
+	_delete.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+
 	_status = Label.new()
 	_status.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
+	_status.add_theme_color_override("font_color", WorkspaceTheme.DANGER)
 	settings.add_child(_status)
+
 	var right := VSplitContainer.new()
+	_right_split = right
 	right.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	right.size_flags_vertical = Control.SIZE_EXPAND_FILL
+	right.add_theme_constant_override("separation", 10)
 	split.add_child(right)
+
+	var canvas_card := PanelContainer.new()
+	canvas_card.name = "BlendCanvasCard"
+	canvas_card.theme_type_variation = "SurfaceCard"
+	canvas_card.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	canvas_card.size_flags_vertical = Control.SIZE_EXPAND_FILL
+	right.add_child(canvas_card)
 	var coordinates := VBoxContainer.new()
-	right.add_child(coordinates)
+	coordinates.add_theme_constant_override("separation", 8)
+	coordinates.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	coordinates.size_flags_vertical = Control.SIZE_EXPAND_FILL
+	canvas_card.add_child(coordinates)
+	var canvas_header := HBoxContainer.new()
+	canvas_header.add_theme_constant_override("separation", 8)
+	coordinates.add_child(canvas_header)
+	var canvas_title := Label.new()
+	canvas_title.text = "二维混合空间画布"
+	canvas_title.theme_type_variation = "SectionTitle"
+	canvas_title.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	canvas_header.add_child(canvas_title)
 	var mode := CheckButton.new()
 	mode.text = "编辑采样点位置"
 	mode.name = "EditBlendPoints"
+	mode.focus_mode = Control.FOCUS_NONE
 	mode.toggled.connect(func(enabled: bool) -> void: canvas.edit_points = enabled)
-	coordinates.add_child(mode)
+	canvas_header.add_child(mode)
 	canvas = Canvas.new()
 	canvas.name = "BlendCoordinates"
 	canvas.preview_changed.connect(set_preview_position)
@@ -101,18 +206,31 @@ func _ready() -> void:
 	canvas.point_moved.connect(_move_point)
 	coordinates.add_child(canvas)
 	var row := HBoxContainer.new()
+	row.add_theme_constant_override("separation", 8)
 	coordinates.add_child(row)
 	_preview_x = _number(row, "预览 X", "PreviewBlendX")
 	_preview_y = _number(row, "预览 Y", "PreviewBlendY")
 	_preview_x.value_changed.connect(func(_value: float) -> void: set_preview_position(Vector2(_preview_x.value, _preview_y.value)))
 	_preview_y.value_changed.connect(func(_value: float) -> void: set_preview_position(Vector2(_preview_x.value, _preview_y.value)))
+
+	var preview_card := PanelContainer.new()
+	preview_card.name = "BlendPreviewCard"
+	preview_card.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	preview_card.size_flags_vertical = Control.SIZE_EXPAND_FILL
+	preview_card.add_theme_stylebox_override("panel", WorkspaceTheme.surface(WorkspaceTheme.PREVIEW_BG, WorkspaceTheme.BORDER_SUBTLE, WorkspaceTheme.RADIUS_MD, Vector2(8, 8)))
+	right.add_child(preview_card)
 	preview = Preview.new()
 	preview.minimum_view_size = Vector2(300, 200)
-	right.add_child(preview)
+	preview_card.add_child(preview)
+
+	var progress_card := PanelContainer.new()
+	progress_card.name = "BlendProgressStrip"
+	progress_card.theme_type_variation = "SurfaceCard"
+	body_stack.add_child(progress_card)
 	var progress := HSlider.new()
 	progress.name = "BlendPreviewFrame"
 	progress.step = 0.1
-	add_child(progress)
+	progress_card.add_child(progress)
 	progress.value_changed.connect(func(value: float) -> void:
 		preview.playing = false
 		preview.seek(value))
@@ -122,18 +240,29 @@ func _ready() -> void:
 	refresh(true)
 
 
-func _button(parent: Node, text: String, control_name: String, callback: Callable) -> Button:
+func _button(parent: Node, text: String, control_name: String, callback: Callable, variation: String = "") -> Button:
 	var button := Button.new()
 	button.text = text
 	button.name = control_name
+	button.focus_mode = Control.FOCUS_NONE
+	if not variation.is_empty():
+		button.theme_type_variation = variation
 	button.pressed.connect(callback)
 	parent.add_child(button)
 	return button
 
 
+func _section_title(parent: Node, text: String) -> void:
+	var label := Label.new()
+	label.text = text
+	label.theme_type_variation = "SectionTitle"
+	parent.add_child(label)
+
+
 func _label(parent: Node, text: String) -> void:
 	var label := Label.new()
 	label.text = text
+	label.theme_type_variation = "TimelineMutedLabel"
 	parent.add_child(label)
 
 
@@ -309,12 +438,101 @@ func _bind_animation(index: int) -> void:
 
 func _process(delta: float) -> void:
 	_refresh_elapsed += delta
-	if visible and _refresh_elapsed >= 0.2:
+	if is_visible_in_tree() and _refresh_elapsed >= 0.2:
 		_refresh_elapsed = 0.0
 		refresh()
 
 
-func suspend() -> void:
-	if is_instance_valid(preview):
+func get_host_window() -> Window:
+	return get_window()
+
+
+func _on_visibility_changed() -> void:
+	if not is_visible_in_tree() and is_instance_valid(preview):
 		preview.playing = false
 		preview.release_camera()
+
+
+func commit_pending_edits() -> void:
+	var spins: Array[SpinBox] = []
+	spins.append_array(_bounds)
+	for spin in [_point_x, _point_y, _preview_x, _preview_y]:
+		if is_instance_valid(spin):
+			spins.append(spin)
+	for spin in spins:
+		if is_instance_valid(spin) and spin.get_line_edit().has_focus():
+			spin.apply()
+
+
+func suspend_preview(remember_playback: bool = true) -> void:
+	if is_instance_valid(preview):
+		_was_playing_before_suspend = preview.playing if remember_playback else false
+		preview.playing = false
+		preview.release_camera()
+	else:
+		_was_playing_before_suspend = false
+
+
+func resume_preview() -> void:
+	if _was_playing_before_suspend and is_instance_valid(preview) and is_visible_in_tree():
+		preview.playing = true
+	_was_playing_before_suspend = false
+
+
+func prepare_for_reparent() -> void:
+	commit_pending_edits()
+	for choice in [_x_parameter, _y_parameter, _point_choice, _animation_choice]:
+		if is_instance_valid(choice):
+			choice.get_popup().hide()
+	if is_instance_valid(_split):
+		_saved_split_offset = _split.split_offset
+	if is_instance_valid(_right_split):
+		_saved_right_split_offset = _right_split.split_offset
+	if is_instance_valid(_settings_scroll):
+		_saved_scroll = Vector2i(_settings_scroll.scroll_horizontal, _settings_scroll.scroll_vertical)
+	_has_reparent_state = true
+	suspend_preview(true)
+
+
+func after_reparent() -> void:
+	size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	size_flags_vertical = Control.SIZE_EXPAND_FILL
+	if _has_reparent_state:
+		_has_reparent_state = false
+		_reparent_revision += 1
+		_restore_reparent_view(_reparent_revision)
+	if is_instance_valid(canvas):
+		canvas.queue_redraw()
+	resume_preview()
+
+
+func _restore_reparent_view(revision: int) -> void:
+	if not is_inside_tree():
+		return
+	var tree := get_tree()
+	if tree == null:
+		return
+	await tree.process_frame
+	if not is_instance_valid(self) or not is_inside_tree() or revision != _reparent_revision:
+		return
+	if is_instance_valid(_split):
+		_split.split_offset = _saved_split_offset
+	if is_instance_valid(_right_split):
+		_right_split.split_offset = _saved_right_split_offset
+	tree = get_tree()
+	if tree == null:
+		return
+	await tree.process_frame
+	if not is_instance_valid(self) or not is_inside_tree() or revision != _reparent_revision:
+		return
+	if is_instance_valid(_settings_scroll):
+		_settings_scroll.scroll_horizontal = _saved_scroll.x
+		_settings_scroll.scroll_vertical = _saved_scroll.y
+
+
+func suspend() -> void:
+	commit_pending_edits()
+	for choice in [_x_parameter, _y_parameter, _point_choice, _animation_choice]:
+		if is_instance_valid(choice):
+			choice.get_popup().hide()
+	suspend_preview(false)

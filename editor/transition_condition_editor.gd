@@ -92,6 +92,12 @@ func _init() -> void:
 	size_flags_horizontal = Control.SIZE_EXPAND_FILL
 
 
+func _enter_tree() -> void:
+	_reconnect_definition()
+	if is_instance_valid(_rows):
+		refresh(false)
+
+
 func _ready() -> void:
 	_ensure_ui()
 	_reconnect_definition()
@@ -100,6 +106,40 @@ func _ready() -> void:
 
 func _exit_tree() -> void:
 	_disconnect_definition()
+
+
+func _notification(what: int) -> void:
+	if what == NOTIFICATION_PREDELETE:
+		_disconnect_definition()
+
+
+func prepare_for_reparent() -> void:
+	commit_pending_edits()
+	if is_instance_valid(_add_menu):
+		_add_menu.hide()
+	if is_instance_valid(_mode):
+		_mode.get_popup().hide()
+	_hide_child_popups(self)
+
+
+func after_reparent() -> void:
+	_reconnect_definition()
+	if is_inside_tree() and is_instance_valid(_rows):
+		refresh(false)
+
+
+func dispose() -> void:
+	commit_pending_edits()
+	_disconnect_definition()
+
+
+func _hide_child_popups(node: Node) -> void:
+	if not is_instance_valid(node):
+		return
+	if node is Popup:
+		(node as Popup).hide()
+	for child in node.get_children():
+		_hide_child_popups(child)
 
 
 func configure(target_edge: Edge, target_definition: Resource, context: Dictionary = {}) -> void:
@@ -169,13 +209,24 @@ func commit_pending_edits() -> void:
 func _ensure_ui() -> void:
 	if is_instance_valid(_rows):
 		return
-	add_theme_constant_override("separation", 8)
+	add_theme_constant_override("separation", 10)
+
+	var toolbar_card := PanelContainer.new()
+	toolbar_card.name = "TransitionConditionToolbarCard"
+	toolbar_card.theme_type_variation = "SurfaceCard"
+	add_child(toolbar_card)
 
 	var toolbar := HFlowContainer.new()
 	toolbar.name = "TransitionConditionToolbar"
 	toolbar.add_theme_constant_override("h_separation", 8)
 	toolbar.add_theme_constant_override("v_separation", 6)
-	add_child(toolbar)
+	toolbar_card.add_child(toolbar)
+
+	var section_lbl := Label.new()
+	section_lbl.text = "条件规则"
+	section_lbl.theme_type_variation = "SectionTitle"
+	section_lbl.size_flags_vertical = Control.SIZE_SHRINK_CENTER
+	toolbar.add_child(section_lbl)
 
 	_add_button = MenuButton.new()
 	_add_button.name = "AddTransitionCondition"
@@ -205,7 +256,7 @@ func _ensure_ui() -> void:
 
 	_empty_panel = PanelContainer.new()
 	_empty_panel.name = "TransitionEmptyHint"
-	_empty_panel.add_theme_stylebox_override("panel", WorkspaceTheme.surface(WorkspaceTheme.ROW, WorkspaceTheme.LINE, 6, Vector2(12, 10)))
+	_empty_panel.add_theme_stylebox_override("panel", WorkspaceTheme.card_surface(WorkspaceTheme.ROW, WorkspaceTheme.BORDER_SUBTLE, Vector2(14, 12)))
 	add_child(_empty_panel)
 
 	_empty_hint = Label.new()
@@ -216,8 +267,12 @@ func _ensure_ui() -> void:
 
 
 func _reconnect_definition() -> void:
+	if _connected_definition == definition and is_instance_valid(_connected_definition) \
+			and _connected_definition.has_signal("changed") \
+			and _connected_definition.changed.is_connected(_on_definition_changed):
+		return
 	_disconnect_definition()
-	if definition != null and definition.has_signal("changed"):
+	if definition != null and is_instance_valid(definition) and definition.has_signal("changed"):
 		_connected_definition = definition
 		if not definition.changed.is_connected(_on_definition_changed):
 			definition.changed.connect(_on_definition_changed, CONNECT_DEFERRED)
@@ -231,6 +286,8 @@ func _disconnect_definition() -> void:
 
 
 func _on_definition_changed() -> void:
+	if not is_inside_tree() or is_queued_for_deletion():
+		return
 	refresh(false)
 
 
@@ -399,9 +456,9 @@ func _build_condition_card(
 	panel.size_flags_horizontal = Control.SIZE_EXPAND_FILL
 
 	var is_group := condition is ConditionGroup
-	var bg := WorkspaceTheme.ROW_ALT if (depth % 2 == 1) else WorkspaceTheme.SURFACE
-	var border := WorkspaceTheme.ACCENT.darkened(0.25) if is_group else WorkspaceTheme.LINE
-	var style := WorkspaceTheme.surface(bg, border, 6, Vector2(10, 8))
+	var bg := WorkspaceTheme.SURFACE_ELEVATED if (depth % 2 == 1) else WorkspaceTheme.SURFACE
+	var border := Color(WorkspaceTheme.ACCENT.r, WorkspaceTheme.ACCENT.g, WorkspaceTheme.ACCENT.b, 0.45) if is_group else WorkspaceTheme.BORDER_SUBTLE
+	var style := WorkspaceTheme.card_surface(bg, border, Vector2(12, 10))
 	if is_group:
 		style.border_width_left = 3
 	panel.add_theme_stylebox_override("panel", style)
@@ -454,7 +511,7 @@ func _make_remove_button(callback: Callable) -> Button:
 	remove.name = "RemoveTransitionCondition"
 	remove.text = "移除"
 	remove.focus_mode = Control.FOCUS_NONE
-	remove.theme_type_variation = "TimelineQuietButton"
+	remove.theme_type_variation = "DangerButton"
 	remove.pressed.connect(callback)
 	return remove
 
@@ -466,14 +523,14 @@ func _make_negate_button(condition: Resource) -> Button:
 	button.toggle_mode = true
 	button.focus_mode = Control.FOCUS_NONE
 	button.custom_minimum_size = Vector2(28, 0)
-	button.add_theme_stylebox_override("normal", WorkspaceTheme.surface(WorkspaceTheme.ROW, WorkspaceTheme.LINE, 5, Vector2(6, 3)))
-	button.add_theme_stylebox_override("hover", WorkspaceTheme.surface(Color("3c444f"), WorkspaceTheme.CONFLICT.darkened(0.35), 5, Vector2(6, 3)))
-	button.add_theme_stylebox_override("pressed", WorkspaceTheme.surface(Color("45292d"), WorkspaceTheme.CONFLICT, 5, Vector2(6, 3)))
-	button.add_theme_stylebox_override("hover_pressed", WorkspaceTheme.surface(Color("523136"), WorkspaceTheme.CONFLICT.lightened(0.15), 5, Vector2(6, 3)))
+	button.add_theme_stylebox_override("normal", WorkspaceTheme.surface(WorkspaceTheme.INPUT_BG, WorkspaceTheme.BORDER_SUBTLE, WorkspaceTheme.RADIUS_SM, Vector2(6, 3)))
+	button.add_theme_stylebox_override("hover", WorkspaceTheme.surface(WorkspaceTheme.SURFACE_HOVER, WorkspaceTheme.DANGER.darkened(0.25), WorkspaceTheme.RADIUS_SM, Vector2(6, 3)))
+	button.add_theme_stylebox_override("pressed", WorkspaceTheme.surface(WorkspaceTheme.DANGER_SOFT, WorkspaceTheme.DANGER, WorkspaceTheme.RADIUS_SM, Vector2(6, 3)))
+	button.add_theme_stylebox_override("hover_pressed", WorkspaceTheme.surface(Color(WorkspaceTheme.DANGER.r, WorkspaceTheme.DANGER.g, WorkspaceTheme.DANGER.b, 0.28), WorkspaceTheme.DANGER.lightened(0.15), WorkspaceTheme.RADIUS_SM, Vector2(6, 3)))
 	button.add_theme_color_override("font_color", WorkspaceTheme.MUTED)
 	button.add_theme_color_override("font_hover_color", WorkspaceTheme.TEXT)
-	button.add_theme_color_override("font_pressed_color", WorkspaceTheme.CONFLICT.lightened(0.15))
-	button.add_theme_color_override("font_hover_pressed_color", WorkspaceTheme.CONFLICT.lightened(0.25))
+	button.add_theme_color_override("font_pressed_color", WorkspaceTheme.DANGER.lightened(0.18))
+	button.add_theme_color_override("font_hover_pressed_color", Color.WHITE)
 	button.toggled.connect(func(pressed: bool) -> void:
 		if _syncing_controls: return
 		_commit_condition_edit(condition, {"negated": pressed}, "切换条件取反"))
@@ -611,14 +668,14 @@ func _build_rule_row(
 				btn.toggle_mode = true
 				btn.focus_mode = Control.FOCUS_NONE
 				btn.tooltip_text = SystemState.state_description(phase)
-				btn.add_theme_stylebox_override("normal", WorkspaceTheme.surface(WorkspaceTheme.ROW, WorkspaceTheme.LINE, 5, Vector2(10, 4)))
-				btn.add_theme_stylebox_override("hover", WorkspaceTheme.surface(Color("37404a"), WorkspaceTheme.SAGE.darkened(0.25), 5, Vector2(10, 4)))
-				btn.add_theme_stylebox_override("pressed", WorkspaceTheme.surface(WorkspaceTheme.STATE_FILL, WorkspaceTheme.SAGE, 5, Vector2(10, 4)))
-				btn.add_theme_stylebox_override("hover_pressed", WorkspaceTheme.surface(WorkspaceTheme.STATE_FILL.lightened(0.08), WorkspaceTheme.SAGE.lightened(0.12), 5, Vector2(10, 4)))
+				btn.add_theme_stylebox_override("normal", WorkspaceTheme.surface(WorkspaceTheme.INPUT_BG, WorkspaceTheme.BORDER_SUBTLE, WorkspaceTheme.RADIUS_SM, Vector2(10, 4)))
+				btn.add_theme_stylebox_override("hover", WorkspaceTheme.surface(WorkspaceTheme.SURFACE_HOVER, WorkspaceTheme.SAGE.darkened(0.2), WorkspaceTheme.RADIUS_SM, Vector2(10, 4)))
+				btn.add_theme_stylebox_override("pressed", WorkspaceTheme.surface(WorkspaceTheme.STATE_FILL, WorkspaceTheme.SAGE, WorkspaceTheme.RADIUS_SM, Vector2(10, 4)))
+				btn.add_theme_stylebox_override("hover_pressed", WorkspaceTheme.surface(WorkspaceTheme.STATE_FILL.lightened(0.1), WorkspaceTheme.SAGE.lightened(0.15), WorkspaceTheme.RADIUS_SM, Vector2(10, 4)))
 				btn.add_theme_color_override("font_color", WorkspaceTheme.MUTED)
 				btn.add_theme_color_override("font_hover_color", WorkspaceTheme.TEXT)
 				btn.add_theme_color_override("font_pressed_color", WorkspaceTheme.TEXT)
-				btn.add_theme_color_override("font_hover_pressed_color", Color("ffffff"))
+				btn.add_theme_color_override("font_hover_pressed_color", Color.WHITE)
 				btn.toggled.connect(func(pressed: bool) -> void:
 					if _syncing_controls: return
 					var next_phases := PackedInt32Array()
@@ -683,6 +740,7 @@ func _build_rule_row(
 			open_btn.name = "OpenTagManager"
 			open_btn.text = "Tag 管理"
 			open_btn.focus_mode = Control.FOCUS_NONE
+			open_btn.theme_type_variation = "ToolbarButton"
 			open_btn.tooltip_text = "打开 Tag 管理窗口，新增、重命名或管理项目 TAG。"
 			var open_cb: Variant = Engine.get_meta(&"projectx_tags_open_manager") if Engine.has_meta(&"projectx_tags_open_manager") else Callable()
 			open_btn.disabled = not (tags_available and open_cb is Callable and (open_cb as Callable).is_valid())
@@ -725,6 +783,7 @@ func _build_rule_row(
 			open_btn.name = "OpenInputMapEditor"
 			open_btn.text = "按键映射表"
 			open_btn.focus_mode = Control.FOCUS_NONE
+			open_btn.theme_type_variation = "ToolbarButton"
 			open_btn.tooltip_text = "打开按键映射表窗口，配置各逻辑按键对应的键盘、鼠标或手柄输入。"
 			var open_cb: Variant = Engine.get_meta(&"projectx_input_map_open_editor") if Engine.has_meta(&"projectx_input_map_open_editor") else Callable()
 			open_btn.disabled = not (open_cb is Callable and (open_cb as Callable).is_valid())

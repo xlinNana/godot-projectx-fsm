@@ -5,6 +5,7 @@ extends Control
 signal scrubbed(frame: float)
 signal item_selected(item: Resource)
 signal track_selected(index: int)
+signal empty_clicked
 signal delete_requested
 signal edit_requested(item: Resource, changes: Dictionary)
 signal rename_requested(item: Resource, display_name: String)
@@ -22,6 +23,7 @@ const TagBridge = preload("res://addons/projectx_fsm/editor/tag_bridge.gd")
 const SystemState = preload("res://addons/projectx_fsm/resources/behaviors/system_state.gd")
 const Movement = preload("res://addons/projectx_fsm/resources/behaviors/movement_policy.gd")
 const Palette = preload("res://addons/projectx_fsm/editor/timeline_theme.gd")
+const IconLibrary = preload("res://addons/projectx_fsm/editor/icon_library.gd")
 const EDGE_HIT_MARGIN: float = 9.0
 const TRACK_DRAG_THRESHOLD: float = 5.0
 const HEADER_WIDTH: float = 188.0
@@ -32,10 +34,10 @@ const HOVER_HINT_MAX_WIDTH: float = 340.0
 const TEXT := Palette.TEXT
 const MUTED := Palette.MUTED
 const BLUE := Palette.ACCENT
-const STATE_COLOR := Palette.SAGE
-const BEHAVIOR_COLOR := Palette.AMBER
-const TAG_COLOR := Palette.TAG
-const BLUEPRINT_COLOR := Palette.PURPLE
+const STATE_COLOR := Palette.TRACK_STATE
+const BEHAVIOR_COLOR := Palette.TRACK_BEHAVIOR
+const TAG_COLOR := Palette.TRACK_TAG
+const BLUEPRINT_COLOR := Palette.TRACK_BLUEPRINT
 const CONFLICT := Palette.CONFLICT
 enum MenuAction { EDIT_EVENT, DELETE, CREATE_INTERVAL, CREATE_TRACK, TOGGLE_TRACK }
 var clip: Resource
@@ -51,6 +53,8 @@ var _drag_started: bool = false
 var _drag_track: int = -1
 var _drop_track: int = -1
 var _hover_item: Resource
+var _prev_hover_item: Resource
+var _hover_fade: float = 0.0
 var _hover_kind: String = ""
 var _scrubbing: bool = false
 var _ghost: Dictionary = {}
@@ -103,10 +107,7 @@ func _ensure_hover_hint() -> void:
 	_hover_hint.z_as_relative = false
 	_hover_hint.z_index = 100
 	_hover_hint.mouse_filter = Control.MOUSE_FILTER_IGNORE
-	_hover_hint_style = Palette.surface(Color("222730", 0.97), Palette.LINE.lightened(0.22), 7, Vector2(12, 9))
-	_hover_hint_style.shadow_size = 8
-	_hover_hint_style.shadow_color = Color(0, 0, 0, 0.35)
-	_hover_hint_style.shadow_offset = Vector2(0, 3)
+	_hover_hint_style = Palette.elevated_popup_surface(Color(Palette.SURFACE_ELEVATED.r, Palette.SURFACE_ELEVATED.g, Palette.SURFACE_ELEVATED.b, 0.98), Palette.BORDER_STRONG, Palette.RADIUS_MD, Vector2(12, 10))
 	_hover_hint.add_theme_stylebox_override("panel", _hover_hint_style)
 	var content := VBoxContainer.new()
 	content.mouse_filter = Control.MOUSE_FILTER_IGNORE
@@ -124,7 +125,7 @@ func _ensure_hover_hint() -> void:
 	_hover_description.auto_translate_mode = Node.AUTO_TRANSLATE_MODE_DISABLED
 	_hover_description.mouse_filter = Control.MOUSE_FILTER_IGNORE
 	_hover_description.add_theme_font_size_override("font_size", 12)
-	_hover_description.add_theme_color_override("font_color", Color("dde4ee"))
+	_hover_description.add_theme_color_override("font_color", Palette.TEXT_SECONDARY)
 	content.add_child(_hover_description)
 	_hover_meta = Label.new()
 	_hover_meta.name = "HoverMeta"
@@ -404,12 +405,26 @@ func _interval_drag_kind(rect: Rect2, point: Vector2) -> String:
 	return "move"
 
 
+func _process(delta: float) -> void:
+	if _hover_item == null:
+		set_process(false)
+		return
+	_hover_fade = minf(1.0, _hover_fade + delta / 0.12)
+	queue_redraw()
+	if _hover_fade >= 1.0:
+		set_process(false)
+
+
 func _update_hover(point: Vector2) -> void:
 	_hover_toggle_track = _track_toggle_at(point)
 	_hover_track = _track_at(point) if clip != null and point.x < HEADER_WIDTH and _hover_toggle_track < 0 else -1
 	var hits := _hits_at(point) if clip != null else []
 	_hover_item = hits[0].item if not hits.is_empty() else null
 	_hover_kind = hits[0].get("kind", "frame") if not hits.is_empty() else ""
+	if _hover_item != _prev_hover_item:
+		_prev_hover_item = _hover_item
+		_hover_fade = 0.0
+		set_process(_hover_item != null)
 	var kind := _drag_kind if _drag_item != null else _hover_kind
 	if _hover_toggle_track >= 0 and _drag_track < 0 and _drag_item == null:
 		mouse_default_cursor_shape = Control.CURSOR_POINTING_HAND
@@ -426,7 +441,10 @@ func _on_mouse_exited() -> void:
 	_hover_track = -1
 	_hover_toggle_track = -1
 	_hover_item = null
+	_prev_hover_item = null
+	_hover_fade = 0.0
 	_hover_kind = ""
+	set_process(false)
 	_hide_hover_hint()
 	if _drag_item == null and _drag_track < 0: mouse_default_cursor_shape = Control.CURSOR_ARROW
 	queue_redraw()
@@ -684,10 +702,11 @@ func _tick_step() -> int:
 
 func _draw() -> void:
 	_rebuild_hit_regions()
-	draw_rect(Rect2(Vector2.ZERO, size), Palette.BG)
+	draw_rect(Rect2(Vector2.ZERO, size), Palette.BG_DEEP)
 	var font := get_theme_font("font", "Label")
+	var mono := Palette.mono_font()
 	if clip == null:
-		draw_string(font, Vector2(20, 32), "选择一个关联动作的状态", HORIZONTAL_ALIGNMENT_LEFT, -1, 14, MUTED)
+		draw_string(font, Vector2(20, 32), "选择一个关联动作的状态", HORIZONTAL_ALIGNMENT_LEFT, -1, 13, MUTED)
 		return
 	var rows_end: float = 35.0 + clip.track_count() * 38.0
 	var active_row: int = selected_item.track if selected_item != null else selected_track
@@ -696,54 +715,49 @@ func _draw() -> void:
 		var y := 35.0 + row * 38.0
 		var active: bool = row == active_row
 		var enabled := _track_enabled(row)
-		var lane_bg := Palette.ROW_ACTIVE if active else (Palette.ROW_ALT if row % 2 else Palette.ROW) if enabled else (Color("22262d") if row % 2 else Color("1f232a"))
-		var header_bg := Palette.HEADER_ACTIVE if active else Palette.HEADER_HOVER if row == _hover_track else (Palette.HEADER_ALT if row % 2 else Palette.HEADER) if enabled else Color("252a32")
+		var disabled_lane := Palette.BG_DEEP.lightened(0.03) if row % 2 else Palette.BG_DEEP
+		var disabled_header := Palette.BG.lightened(0.02)
+		var lane_bg := Palette.ROW_ACTIVE if active else (Palette.ROW_ALT if row % 2 else Palette.ROW) if enabled else disabled_lane
+		var header_bg := Palette.HEADER_ACTIVE if active else Palette.HEADER_HOVER if row == _hover_track else (Palette.HEADER_ALT if row % 2 else Palette.HEADER) if enabled else disabled_header
 		draw_rect(Rect2(0, y, size.x, 38), lane_bg)
 		draw_rect(Rect2(0, y, HEADER_WIDTH, 38), header_bg)
-		draw_line(Vector2(0, y + 38), Vector2(size.x, y + 38), Palette.GRID_MINOR)
+		draw_line(Vector2(0, y + 38), Vector2(size.x, y + 38), Palette.BORDER_SUBTLE)
 		var accent := BLUEPRINT_COLOR if _is_blueprint_track(row) else TAG_COLOR if _track_kind(row) == Track.Kind.TAG else STATE_COLOR if _track_kind(row) == Track.Kind.STATE else BEHAVIOR_COLOR
-		if active: draw_rect(Rect2(0, y + 2, 3, 34), accent if enabled else MUTED.darkened(0.25))
+		draw_rect(Rect2(0, y + 2, 3, 34), accent if enabled else Palette.MUTED)
 		var toggle_rect := _track_toggle_rect(row)
 		var toggle_hovered := row == _hover_toggle_track
-		var on_fill := Color("6a7c90") if _track_kind(row) == Track.Kind.TAG else accent.darkened(0.32)
-		var pill_fill := (on_fill.lightened(0.1) if toggle_hovered else on_fill) if enabled else (Color("2c323c") if toggle_hovered else Color("1d2128"))
-		var pill_border := (accent.lightened(0.15) if toggle_hovered else accent.darkened(0.08)) if enabled else (MUTED if toggle_hovered else Palette.LINE.lightened(0.12))
+		var on_fill := accent.darkened(0.32)
+		var pill_fill := (on_fill.lightened(0.12) if toggle_hovered else on_fill) if enabled else (Palette.SURFACE_HOVER if toggle_hovered else Palette.INPUT_BG)
+		var pill_border := (accent.lightened(0.18) if toggle_hovered else Palette.NODE_EDGE) if enabled else (Palette.BORDER_STRONG if toggle_hovered else Palette.NODE_EDGE)
 		var toggle_key := "toggle_%d_%s_%s" % [_track_kind(row), "on" if enabled else "off", "hover" if toggle_hovered else "idle"]
 		draw_style_box(_box(toggle_key, pill_fill, pill_border, 7, 1), toggle_rect)
 		var thumb_x := toggle_rect.end.x - 7.0 if enabled else toggle_rect.position.x + 7.0
-		draw_circle(Vector2(thumb_x, toggle_rect.get_center().y), 4.5, Color("f4f6f9") if enabled else Color("778292"))
-		var icon_color := accent if enabled else Color(accent.r, accent.g, accent.b, 0.35)
-		if _is_blueprint_track(row):
-			var center := Vector2(45, y + 19)
-			draw_colored_polygon(PackedVector2Array([center + Vector2(0, -5), center + Vector2(5, 0), center + Vector2(0, 5), center + Vector2(-5, 0)]), icon_color)
-		elif _track_kind(row) == Track.Kind.TAG:
-			draw_rect(Rect2(40, y + 14, 10, 10), icon_color, false, 1.5)
-			draw_circle(Vector2(45, y + 19), 1.5, icon_color)
-		elif _track_kind(row) == Track.Kind.STATE:
-			draw_circle(Vector2(45, y + 19), 5.5, icon_color, false, 1.5, true)
-			draw_circle(Vector2(45, y + 19), 2.0, icon_color)
-		else:
-			for line in range(3): draw_line(Vector2(40, y + 15 + line * 4), Vector2(50, y + 15 + line * 4), icon_color.darkened(0.15), 1.0)
-		var name_color := (TEXT if active else Color("c2cad4")) if enabled else Color("758090")
-		draw_string(font, Vector2(58, y + 24), _fit_text(font, _track_name(row), HEADER_WIDTH - 68, 13), HORIZONTAL_ALIGNMENT_LEFT, -1, 13, name_color)
-	draw_line(Vector2(HEADER_WIDTH, 0), Vector2(HEADER_WIDTH, rows_end), Palette.LINE.lightened(0.12))
-	draw_rect(Rect2(0, 0, size.x, 33), Palette.SURFACE)
-	draw_line(Vector2(0, 33), Vector2(size.x, 33), Palette.LINE.lightened(0.12))
-	draw_string(font, Vector2(14, 21), "轨道", HORIZONTAL_ALIGNMENT_LEFT, -1, 12, MUTED)
-	draw_string(font, Vector2(HEADER_WIDTH - 34, 21), str(clip.track_count()), HORIZONTAL_ALIGNMENT_LEFT, -1, 12, MUTED)
+		draw_circle(Vector2(thumb_x, toggle_rect.get_center().y), 4.5, Palette.TEXT if enabled else Palette.DISABLED)
+		var icon_color := accent if enabled else Color(accent.r, accent.g, accent.b, 0.32)
+		var track_icon_name := &"track_blueprint" if _is_blueprint_track(row) else (&"track_tag" if _track_kind(row) == Track.Kind.TAG else (&"track_state" if _track_kind(row) == Track.Kind.STATE else &"track_behavior"))
+		var track_icon := IconLibrary.texture(track_icon_name, 13)
+		if track_icon != null:
+			draw_texture(track_icon, Vector2(39, y + 12.5), icon_color)
+		var name_color := (TEXT if active else Palette.TEXT_SECONDARY) if enabled else Palette.DISABLED
+		draw_string(font, Vector2(58, y + 23), _fit_text(font, _track_name(row), HEADER_WIDTH - 68, 12), HORIZONTAL_ALIGNMENT_LEFT, -1, 12, name_color)
+	draw_line(Vector2(HEADER_WIDTH, 0), Vector2(HEADER_WIDTH, rows_end), Palette.BORDER_SUBTLE)
+	draw_rect(Rect2(0, 0, size.x, 34), Palette.SURFACE)
+	draw_line(Vector2(0, 34), Vector2(size.x, 34), Palette.BORDER_SUBTLE)
+	draw_string(font, Vector2(14, 21), "轨道", HORIZONTAL_ALIGNMENT_LEFT, -1, 12, Palette.TEXT_SECONDARY)
+	draw_string(mono, Vector2(HEADER_WIDTH - 34, 21), str(clip.track_count()), HORIZONTAL_ALIGNMENT_LEFT, -1, 11, MUTED)
 	var tick := _tick_step()
 	var minor := maxi(1, tick / 5)
 	if _x(minor) - _x(0) < 12: minor = tick
 	for tick_frame in range(0, clip.total_frames + 1, minor):
 		var x := _x(tick_frame)
 		var major := tick_frame % tick == 0
-		draw_line(Vector2(x, 33), Vector2(x, rows_end), Palette.GRID if major else Palette.GRID_MINOR)
-		draw_line(Vector2(x, 25 if major else 29), Vector2(x, 33), MUTED.darkened(0.15) if major else Palette.LINE.lightened(0.1))
-		if major: draw_string(font, Vector2(x - 4, 20), str(tick_frame), HORIZONTAL_ALIGNMENT_LEFT, -1, 12, MUTED)
+		draw_line(Vector2(x, 34), Vector2(x, rows_end), Palette.GRID if major else Palette.GRID_MINOR)
+		draw_line(Vector2(x, 24 if major else 29), Vector2(x, 34), Palette.BORDER_STRONG if major else Palette.LINE)
+		if major: draw_string(mono, Vector2(x - 4, 20), str(tick_frame), HORIZONTAL_ALIGNMENT_LEFT, -1, 11, MUTED)
 	if clip.total_frames % tick != 0:
 		var end_x := _x(clip.total_frames)
-		draw_line(Vector2(end_x, 25), Vector2(end_x, rows_end), Palette.LINE.lightened(0.12))
-		if end_x - _x((clip.total_frames / tick) * tick) >= 32: draw_string(font, Vector2(end_x - 12, 20), str(clip.total_frames), HORIZONTAL_ALIGNMENT_LEFT, -1, 12, MUTED)
+		draw_line(Vector2(end_x, 24), Vector2(end_x, rows_end), Palette.BORDER_STRONG)
+		if end_x - _x((clip.total_frames / tick) * tick) >= 32: draw_string(mono, Vector2(end_x - 12, 20), str(clip.total_frames), HORIZONTAL_ALIGNMENT_LEFT, -1, 11, MUTED)
 	var blocked := _drag_blocked()
 	for item in clip.intervals:
 		if item == null: continue
@@ -759,62 +773,70 @@ func _draw() -> void:
 		var hovered: bool = item == _hover_item or item == _drag_item
 		var key := ("blueprint" if blueprint else "tag" if tag_interval else "state" if state_interval else "behavior") + ("_selected" if selected else "_hover" if hovered else "") + ("" if track_enabled else "_disabled")
 		var fill := Palette.BLUEPRINT_FILL if blueprint else Palette.TAG_FILL if tag_interval else Palette.STATE_FILL if state_interval else Palette.BEHAVIOR_FILL
-		if selected or hovered: fill = fill.lightened(0.09)
+		if selected:
+			fill = fill.lightened(0.08)
+		elif hovered:
+			var amt := 0.08 if item == _drag_item else 0.08 * _hover_fade
+			fill = fill.lightened(amt)
 		if invalid:
 			key = "interval_conflict"
-			fill = Color("644148")
+			fill = Palette.DANGER.darkened(0.45)
 		elif not track_enabled:
-			fill = Color(fill.r, fill.g, fill.b, 0.34)
-		draw_style_box(_box("shadow", Color(0, 0, 0, 0.12), Color.TRANSPARENT, 5, 0), Rect2(rect.position + Vector2(0, 2), rect.size))
-		var border := Color("8c9caf") if tag_interval and selected and not invalid else accent.lightened(0.15) if selected else accent.darkened(0.23)
-		if not track_enabled and not invalid:
+			fill = Color(fill.r, fill.g, fill.b, 0.30)
+		draw_style_box(_box("shadow", Color(0, 0, 0, 0.5), Color.TRANSPARENT, Palette.RADIUS_SM, 0), Rect2(rect.position + Vector2(0, 1), rect.size))
+		var border := Palette.DANGER if invalid else (Palette.ACCENT if selected else (Palette.BORDER_STRONG if hovered else Palette.CASING))
+		if not track_enabled and not invalid and not selected:
 			border = Color(border.r, border.g, border.b, 0.45)
-		draw_style_box(_box(key, fill, border, 5, 2 if selected else 1), rect)
-		if rect.size.x >= 14:
-			var bar_color := accent if track_enabled or invalid else Color(accent.r, accent.g, accent.b, 0.38)
-			draw_line(rect.position + Vector2(4, 6), rect.position + Vector2(4, 20), bar_color, 2.0, true)
+		var clip_style := _box(key, fill, border, Palette.RADIUS_SM, 2 if selected else 1)
+		if hovered and not selected and not invalid:
+			clip_style.bg_color = fill
+		draw_style_box(clip_style, rect)
+		if rect.size.x > 8.0:
+			draw_line(rect.position + Vector2(3, 1.5), Vector2(rect.end.x - 3, rect.position.y + 1.5), Palette.INNER_HIGHLIGHT, 1.0)
 		var text_width := maxf(0, rect.size.x - 20)
-		var label_color := Color("ffe9e6") if invalid else (Color("b5beca") if tag_interval else Color("98a3b2")) if not track_enabled else Color("f4f0fa") if blueprint else Color("252b33") if tag_interval else Color("edf4ef") if state_interval else Color("292219")
-		draw_string(font, rect.position + Vector2(11, 18), _fit_text(font, _interval_name(item), text_width, 12), HORIZONTAL_ALIGNMENT_LEFT, -1, 12, label_color)
+		var label_color := Palette.TEXT if (track_enabled or invalid) else Palette.DISABLED
+		draw_string(font, rect.position + Vector2(9, 18), _fit_text(font, _interval_name(item), text_width, 12), HORIZONTAL_ALIGNMENT_LEFT, -1, 12, label_color)
 		if selected or hovered:
 			for side in ["start_frame", "end_frame"]:
-				var handle_x := rect.position.x if side == "start_frame" else rect.end.x
+				var handle_x := (rect.position.x + 3.0) if side == "start_frame" else (rect.end.x - 3.0)
 				var dragging: bool = (item == _drag_item and _drag_kind == side) or (item == _hover_item and _hover_kind == side)
-				var handle_color := Color("4b5869") if tag_interval and not invalid else Color.WHITE if dragging else accent.lightened(0.25)
-				draw_line(Vector2(handle_x, rect.position.y + 6), Vector2(handle_x, rect.end.y - 6), handle_color, 3.0, true)
+				var handle_color := Color.WHITE if dragging else (Palette.ACCENT if selected else Palette.WIRE_HOVER)
+				draw_line(Vector2(handle_x, rect.position.y + 5), Vector2(handle_x, rect.end.y - 5), handle_color, 3.0, true)
 	for item in clip.events:
 		if item == null: continue
 		var point := _event_point(item)
 		var event_enabled := _track_enabled(item.track)
-		var diamond := PackedVector2Array([point + Vector2(0, -7), point + Vector2(6, 0), point + Vector2(0, 7), point + Vector2(-6, 0)])
-		var stem_color := BEHAVIOR_COLOR.darkened(0.4) if event_enabled else Color(BEHAVIOR_COLOR.r, BEHAVIOR_COLOR.g, BEHAVIOR_COLOR.b, 0.25)
-		var fill_color := (BEHAVIOR_COLOR.lightened(0.2) if item == selected_item else BEHAVIOR_COLOR) if event_enabled else Color(BEHAVIOR_COLOR.r, BEHAVIOR_COLOR.g, BEHAVIOR_COLOR.b, 0.38)
+		var diamond := PackedVector2Array([point + Vector2(0, -6.5), point + Vector2(6, 0), point + Vector2(0, 6.5), point + Vector2(-6, 0)])
+		var stem_color := Palette.LINE if event_enabled else Color(Palette.LINE.r, Palette.LINE.g, Palette.LINE.b, 0.35)
+		var fill_color := (BEHAVIOR_COLOR.lightened(0.15) if item == selected_item else BEHAVIOR_COLOR) if event_enabled else Color(BEHAVIOR_COLOR.r, BEHAVIOR_COLOR.g, BEHAVIOR_COLOR.b, 0.35)
 		draw_line(point + Vector2(0, -12), point + Vector2(0, 12), stem_color, 1.0)
 		draw_colored_polygon(diamond, fill_color)
+		var outline := diamond.duplicate()
+		outline.append(diamond[0])
 		if item == selected_item:
-			diamond.append(diamond[0])
-			draw_polyline(diamond, Color("fff0d2") if event_enabled else Color("c9c2b4", 0.65), 2.0, true)
-	# Compact playhead tag replaces a full-bright line competing with every lane.
+			draw_polyline(outline, Palette.ACCENT if event_enabled else Color(Palette.MUTED.r, Palette.MUTED.g, Palette.MUTED.b, 0.65), 2.0, true)
+		else:
+			draw_polyline(outline, Palette.CASING, 1.0, true)
+	# Crisp Accent playhead line + top frame-number pill.
 	var cursor_x := _x(playhead)
-	draw_line(Vector2(cursor_x, 31), Vector2(cursor_x, rows_end), BLUE.lightened(0.3), 1.5, true)
-	draw_colored_polygon(PackedVector2Array([Vector2(cursor_x - 4, 26), Vector2(cursor_x + 4, 26), Vector2(cursor_x, 32)]), BLUE)
+	draw_line(Vector2(cursor_x, 28), Vector2(cursor_x, rows_end), Palette.ACCENT, 2.0, true)
 	var frame_text := ("%.1f" % playhead).trim_suffix(".0")
-	var tag_width := font.get_string_size(frame_text, HORIZONTAL_ALIGNMENT_LEFT, -1, 12).x + 16
-	var tag := Rect2(clampf(cursor_x - tag_width * 0.5, CONTENT_LEFT - 2, size.x - tag_width - 3), 2, tag_width, 22)
-	draw_style_box(_box("playhead", Color("435c70"), BLUE.darkened(0.2), 5), tag)
-	draw_string(font, tag.position + Vector2(8, 15), frame_text, HORIZONTAL_ALIGNMENT_LEFT, -1, 12, Color("edf4fa"))
-	draw_rect(Rect2(0, rows_end + 1, size.x, maxf(0, size.y - rows_end - 1)), Palette.BG)
+	var tag_width := mono.get_string_size(frame_text, HORIZONTAL_ALIGNMENT_LEFT, -1, 11).x + 14
+	var tag := Rect2(clampf(cursor_x - tag_width * 0.5, CONTENT_LEFT - 2, size.x - tag_width - 3), 3, tag_width, 21)
+	draw_style_box(_box("playhead", Palette.ACCENT, Color.TRANSPARENT, Palette.RADIUS_SM, 0), tag)
+	draw_string(mono, tag.position + Vector2(7, 15), frame_text, HORIZONTAL_ALIGNMENT_LEFT, -1, 11, Color.WHITE)
+	draw_rect(Rect2(0, rows_end + 1, size.x, maxf(0, size.y - rows_end - 1)), Palette.BG_DEEP)
 	if clip.track_count() == 0:
-		draw_string(font, Vector2(CONTENT_LEFT + 12, 57), "暂无轨道。使用“新增”菜单或右键轨道标题区开始配置。", HORIZONTAL_ALIGNMENT_LEFT, -1, 13, MUTED)
+		draw_string(font, Vector2(CONTENT_LEFT + 12, 57), "暂无轨道。使用“新增”菜单或右键轨道标题区开始配置。", HORIZONTAL_ALIGNMENT_LEFT, -1, 12, MUTED)
 	elif selected_item != null and selected_item.get("start_frame") != null:
 		var start: int = _ghost.get("start_frame", selected_item.start_frame) if selected_item == _drag_item else selected_item.start_frame
 		var end: int = _ghost.get("end_frame", selected_item.end_frame) if selected_item == _drag_item else selected_item.end_frame
-		draw_string(font, Vector2(14, size.y - 9), "%s  —  %s 帧    ·    %s 帧" % [start, end, end - start], HORIZONTAL_ALIGNMENT_LEFT, -1, 12, MUTED)
+		draw_string(mono, Vector2(14, size.y - 9), "%s  —  %s 帧    ·    %s 帧" % [start, end, end - start], HORIZONTAL_ALIGNMENT_LEFT, -1, 11, MUTED)
 	if _drop_track >= 0 and _drop_track != _drag_track:
 		var boundary := _drop_track + (1 if _drop_track > _drag_track else 0)
 		var y := 35.0 + boundary * 38.0
-		draw_line(Vector2(4, y), Vector2(size.x - 4, y), BLUE.lightened(0.2), 2.0)
-		draw_colored_polygon(PackedVector2Array([Vector2(4, y - 4), Vector2(10, y), Vector2(4, y + 4)]), BLUE)
+		draw_line(Vector2(4, y), Vector2(size.x - 4, y), Palette.ACCENT_GLOW, 2.0)
+		draw_colored_polygon(PackedVector2Array([Vector2(4, y - 4), Vector2(10, y), Vector2(4, y + 4)]), Palette.ACCENT_GLOW)
 
 
 func _gui_input(event: InputEvent) -> void:
@@ -825,9 +847,11 @@ func _gui_input(event: InputEvent) -> void:
 			delete_requested.emit()
 			accept_event()
 		elif event.keycode == KEY_ESCAPE:
+			var was_dragging := _drag_item != null or _drag_track >= 0 or _scrubbing
 			_reset_drag()
 			_update_hover(get_local_mouse_position())
-			accept_event()
+			if was_dragging:
+				accept_event()
 		elif event.ctrl_pressed and event.keycode == KEY_C:
 			copy_requested.emit()
 			accept_event()
@@ -872,9 +896,12 @@ func _gui_input(event: InputEvent) -> void:
 				_update_hover(event.position)
 			else:
 				var row := _track_at(event.position)
-				if row >= 0:
+				if row >= 0 and event.position.x < HEADER_WIDTH:
 					select_track(row)
-					if event.position.x < HEADER_WIDTH: _drag_track = row
+					_drag_track = row
+				else:
+					clear_selection()
+					empty_clicked.emit()
 				_scrubbing = event.position.x >= HEADER_WIDTH
 				if _scrubbing:
 					playhead = _drag_origin

@@ -24,6 +24,8 @@ const BlendSpace = preload("res://addons/projectx_fsm/resources/blend_space_2d.g
 const TimelineWindow = preload("res://addons/projectx_fsm/editor/timeline_window.gd")
 const ConditionPanel = preload("res://addons/projectx_fsm/editor/transition_condition_panel.gd")
 const WorkspaceTheme = preload("res://addons/projectx_fsm/editor/timeline_theme.gd")
+const ConfigDrawer = preload("res://addons/projectx_fsm/editor/config_drawer.gd")
+const PropertyPanel = preload("res://addons/projectx_fsm/editor/property_panel.gd")
 const ActionTiming = preload("res://addons/projectx_fsm/editor/action_timing.gd")
 const BlueprintBehavior = preload("res://addons/projectx_blueprint/interval_behavior.gd")
 const BlueprintGraph = preload("res://addons/projectx_blueprint/graph_definition.gd")
@@ -63,6 +65,8 @@ var _context_point: Vector2
 var _context_state: StringName
 var _new_position: Vector2 = Vector2.INF
 var _document_toolbar: Control
+var _toolbar_extra_box: HBoxContainer
+var _status_bar: PanelContainer
 var _inspecting_internal: bool = false
 
 var undo_manager: EditorUndoRedoManager
@@ -96,14 +100,20 @@ var _action_page: Control
 var _action_window: Window
 var _action_window_pinned: bool = false
 var _action_state: State
+var _action_tab_id: String = ""
 var _blend_window: Window
 var _blend_page: Control
 var _blend_state: State
+var _blend_tab_id: String = ""
 var _condition_window: Window
 var _condition_panel: Control
 var _condition_edge: Edge
 var _condition_definition: Resource
 var _condition_window_pinned: bool = false
+var _condition_tab_id: String = ""
+var _reparent_graph_scroll := Vector2.ZERO
+var _reparent_graph_zoom: float = 1.0
+var _has_reparent_graph_state: bool = false
 var _workspace: VBoxContainer
 var _pages: VBoxContainer
 var blackboard_panel: Control
@@ -112,9 +122,18 @@ var blackboard_panel: Control
 var blackboard_home: Control
 var _transition_viewer_home: Control
 var _shared_transition_viewer: Control
+var _graph_overlay_host: Control
+var config_drawer: Control
+var _standalone_property_panel: Control
+var _standalone_property_parking: Control
+var _inspect_prefers_timeline: bool = false
+var _rebuilding_graph: bool = false
 var blueprint_page: Control
 var _blueprint_item: Resource
 var _transition_dialog: AcceptDialog
+var _transition_edit_button: Button
+var _transition_focus_button: Button
+var _transition_delete_button: Button
 var _blueprint_menu: PopupMenu
 var _blueprint_load: EditorFileDialog
 var _blueprint_save: EditorFileDialog
@@ -148,36 +167,86 @@ func _ready() -> void:
 	add_to_group("projectx_fsm_editor")
 	size_flags_horizontal = Control.SIZE_EXPAND_FILL
 	size_flags_vertical = Control.SIZE_EXPAND_FILL
+	add_theme_constant_override("separation", 0)
+
+	var toolbar_strip := PanelContainer.new()
+	toolbar_strip.name = "DocumentToolbarStrip"
+	toolbar_strip.theme_type_variation = &"ToolbarStrip"
+	_document_toolbar = toolbar_strip
+	add_child(toolbar_strip)
+
 	var toolbar := HBoxContainer.new()
-	_document_toolbar = toolbar
-	add_child(toolbar)
-	_button(toolbar, "保存", save_document)
-	_button(toolbar, "校验", validate_document)
-	_button(toolbar, "对象配置…", _choose_entity_profile)
+	toolbar.add_theme_constant_override("separation", 6)
+	toolbar_strip.add_child(toolbar)
+
+	_button(toolbar, "保存", save_document, &"TimelinePrimaryButton")
+	_button(toolbar, "校验", validate_document, &"ToolbarButton")
+	toolbar.add_child(VSeparator.new())
+	_button(toolbar, "对象配置…", _choose_entity_profile, &"ToolbarButton")
 	_button(toolbar, "配置属性", func() -> void:
-		if entity_profile != null: _inspect(entity_profile))
+		var target: Resource = entity_profile if entity_profile != null else definition
+		if target != null: _inspect(target, null, true), &"ToolbarButton")
+
+	_toolbar_extra_box = HBoxContainer.new()
+	_toolbar_extra_box.add_theme_constant_override("separation", 4)
+	toolbar.add_child(_toolbar_extra_box)
+
+	var toolbar_spacer := Control.new()
+	toolbar_spacer.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	toolbar_spacer.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	toolbar.add_child(toolbar_spacer)
+
+	var profile_pill := PanelContainer.new()
+	profile_pill.name = "EntityProfilePill"
+	profile_pill.size_flags_vertical = Control.SIZE_SHRINK_CENTER
+	profile_pill.add_theme_stylebox_override("panel", WorkspaceTheme.pill_surface(WorkspaceTheme.SURFACE_ELEVATED, WorkspaceTheme.BORDER_SUBTLE, Vector2(9, 2)))
+	toolbar.add_child(profile_pill)
+
 	_profile_label = Label.new()
 	_profile_label.auto_translate_mode = Node.AUTO_TRANSLATE_MODE_DISABLED
-	toolbar.add_child(_profile_label)
+	_profile_label.add_theme_font_size_override("font_size", 12)
+	_profile_label.add_theme_color_override("font_color", WorkspaceTheme.TEXT_SECONDARY)
+	profile_pill.add_child(_profile_label)
+
+	toolbar.add_child(VSeparator.new())
+
 	_title = Label.new()
 	_title.auto_translate_mode = Node.AUTO_TRANSLATE_MODE_DISABLED
+	_title.theme_type_variation = &"SectionTitle"
+	_title.add_theme_color_override("font_color", WorkspaceTheme.TEXT)
+	_title.size_flags_vertical = Control.SIZE_SHRINK_CENTER
 	toolbar.add_child(_title)
+
 	var split := HSplitContainer.new()
 	_graph_page = split
 	split.size_flags_vertical = Control.SIZE_EXPAND_FILL
 	add_child(split)
 	var left := VBoxContainer.new()
 	left.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	left.add_theme_constant_override("separation", 0)
 	split.add_child(left)
 	var tools := HBoxContainer.new()
 	left.add_child(tools)
 	tools.hide()
 	_build_runtime_debug_bar(left)
+	_graph_overlay_host = Control.new()
+	_graph_overlay_host.name = "FsmGraphOverlayHost"
+	_graph_overlay_host.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	_graph_overlay_host.size_flags_vertical = Control.SIZE_EXPAND_FILL
+	_graph_overlay_host.clip_contents = true
+	left.add_child(_graph_overlay_host)
 	graph = StateGraph.new()
 	graph.custom_minimum_size = Vector2(360, 250)
+	graph.size_flags_horizontal = Control.SIZE_EXPAND_FILL
 	graph.size_flags_vertical = Control.SIZE_EXPAND_FILL
 	graph.right_disconnects = false
-	left.add_child(graph)
+	_graph_overlay_host.add_child(graph)
+	graph.set_anchors_and_offsets_preset(Control.PRESET_FULL_RECT)
+	config_drawer = ConfigDrawer.new()
+	config_drawer.name = "FsmConfigDrawer"
+	config_drawer.bind_graph_menu_avoidance(graph)
+	_graph_overlay_host.add_child(config_drawer)
+	graph.register_overlay_exclusion(config_drawer)
 	_ensure_history_hud()
 	graph.connection_request.connect(_connect_states)
 	graph.disconnection_request.connect(_disconnect_states)
@@ -193,6 +262,7 @@ func _ready() -> void:
 	var hint := Label.new()
 	hint.text = "单击状态或连线，在属性配置窗口编辑。\n双击状态图块，在独立窗口编辑轨道与动画。"
 	hint.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
+	hint.theme_type_variation = &"TimelineMutedLabel"
 	right.add_child(hint)
 	_edges = ItemList.new()
 	_edges.auto_translate_mode = Node.AUTO_TRANSLATE_MODE_DISABLED
@@ -209,28 +279,51 @@ func _ready() -> void:
 	_action_page.back_requested.connect(_show_graph_page)
 	_action_page.animation_selected.connect(_select_character_animation)
 	ensure_timeline_interaction()
+
+	_status_bar = PanelContainer.new()
+	_status_bar.name = "FsmStatusBar"
+	var status_style := StyleBoxFlat.new()
+	status_style.bg_color = WorkspaceTheme.BG_DEEP
+	status_style.border_color = WorkspaceTheme.BORDER_SUBTLE
+	status_style.border_width_top = 1
+	status_style.border_width_left = 0
+	status_style.border_width_right = 0
+	status_style.border_width_bottom = 0
+	status_style.content_margin_left = 12
+	status_style.content_margin_right = 12
+	status_style.content_margin_top = 5
+	status_style.content_margin_bottom = 5
+	_status_bar.add_theme_stylebox_override("panel", status_style)
+	add_child(_status_bar)
+
 	_status = Label.new()
 	_status.auto_translate_mode = Node.AUTO_TRANSLATE_MODE_DISABLED
 	_status.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
-	add_child(_status)
-	_load_dialog = EditorFileDialog.new()
-	_load_dialog.access = EditorFileDialog.ACCESS_RESOURCES
-	_load_dialog.file_mode = EditorFileDialog.FILE_MODE_OPEN_FILE
-	_load_dialog.filters = PackedStringArray(["*.tres ; FSM Resource"])
-	_load_dialog.file_selected.connect(func(path: String) -> void:
-		var resource := ResourceLoader.load(path, "", ResourceLoader.CACHE_MODE_IGNORE)
-		if resource is Definition: offer_document(resource, path)
-		else: _status.text = "请选择 PXFsmDefinition 资源")
-	add_child(_load_dialog)
-	_save_dialog = EditorFileDialog.new()
-	_save_dialog.access = EditorFileDialog.ACCESS_RESOURCES
-	_save_dialog.file_mode = EditorFileDialog.FILE_MODE_SAVE_FILE
-	_save_dialog.filters = PackedStringArray(["*.tres ; FSM Resource"])
-	_save_dialog.current_file = "fsm.tres"
-	_save_dialog.file_selected.connect(_save_to)
-	add_child(_save_dialog)
+	_status.theme_type_variation = &"TimelineMutedLabel"
+	_status_bar.add_child(_status)
+
+	if Engine.is_editor_hint():
+		_load_dialog = EditorFileDialog.new()
+		_load_dialog.access = EditorFileDialog.ACCESS_RESOURCES
+		_load_dialog.file_mode = EditorFileDialog.FILE_MODE_OPEN_FILE
+		_load_dialog.filters = PackedStringArray(["*.tres ; FSM Resource"])
+		_load_dialog.file_selected.connect(func(path: String) -> void:
+			var resource := ResourceLoader.load(path, "", ResourceLoader.CACHE_MODE_IGNORE)
+			if resource is Definition: offer_document(resource, path)
+			else: _status.text = "请选择 PXFsmDefinition 资源")
+		add_child(_load_dialog)
+		_save_dialog = EditorFileDialog.new()
+		_save_dialog.access = EditorFileDialog.ACCESS_RESOURCES
+		_save_dialog.file_mode = EditorFileDialog.FILE_MODE_SAVE_FILE
+		_save_dialog.filters = PackedStringArray(["*.tres ; FSM Resource"])
+		_save_dialog.current_file = "fsm.tres"
+		_save_dialog.file_selected.connect(_save_to)
+		add_child(_save_dialog)
 	_confirm = ConfirmationDialog.new()
+	_confirm.theme = WorkspaceTheme.workspace()
 	_confirm.dialog_text = "当前 FSM 有未保存修改，是否丢弃并打开另一份配置？"
+	_confirm.get_ok_button().theme_type_variation = &"DangerButton"
+	_confirm.get_cancel_button().theme_type_variation = &"ToolbarButton"
 	_confirm.confirmed.connect(func() -> void:
 		if _pending_document is BlueprintGraph: _set_standalone_graph(_pending_document, _pending_path)
 		else: _set_document(_pending_document, _pending_path)
@@ -240,11 +333,16 @@ func _ready() -> void:
 	_set_document(Definition.new(), "")
 
 
-func _button(parent: Node, text: String, callback: Callable) -> void:
+func _button(parent: Node, text: String, callback: Callable, variation: StringName = &"ToolbarButton") -> Button:
 	var button := Button.new()
 	button.text = text
+	if not variation.is_empty():
+		button.theme_type_variation = variation
+	button.focus_mode = Control.FOCUS_NONE
+	button.size_flags_vertical = Control.SIZE_SHRINK_CENTER
 	button.pressed.connect(callback)
 	parent.add_child(button)
+	return button
 
 
 func document_root() -> Resource:
@@ -273,7 +371,7 @@ func resolve_profile(path: String = "", dependency_path: String = "") -> Resourc
 	if not path.is_empty() and ResourceLoader.exists(path):
 		var resource := load(path)
 		if resource is Profile: return resource
-	if not dependency_path.is_empty():
+	if not dependency_path.is_empty() and Engine.is_editor_hint():
 		var matches: Array[Resource] = []
 		_find_profiles(EditorInterface.get_resource_filesystem().get_filesystem(), dependency_path, matches)
 		if matches.size() == 1:
@@ -368,8 +466,9 @@ func _set_entity_document(profile: Resource, path: String = "") -> void:
 	_external_paths = copy.external
 	document_path = _external_paths.get(definition, "")
 	_saved_signature = Signature.signature(entity_profile)
+	_close_config_drawer(false)
 	refresh()
-	_inspect(entity_profile)
+	_inspect(entity_profile, null, false)
 
 
 func offer_graph(resource: Resource, path: String) -> void:
@@ -416,7 +515,7 @@ func _set_standalone_graph(resource: Resource, path: String) -> void:
 					profile_path = ""
 	_standalone_saved = Signature.signature(_standalone_graph)
 	show_role_workspace()
-	_inspect(_standalone_graph)
+	_inspect(_standalone_graph, null, false)
 
 
 func _graph_schema() -> Resource:
@@ -507,20 +606,67 @@ func ensure_workspace() -> void:
 	if is_instance_valid(_workspace) or not is_instance_valid(_graph_page) or not is_instance_valid(_action_page): return
 	_workspace = VBoxContainer.new()
 	_workspace.name = "SharedWorkspace"
+	_workspace.add_theme_constant_override("separation", 0)
 	_workspace.size_flags_vertical = Control.SIZE_EXPAND_FILL
 	add_child(_workspace)
 	move_child(_workspace, 1)
 	_pages = VBoxContainer.new()
+	_pages.add_theme_constant_override("separation", 0)
 	_pages.size_flags_horizontal = Control.SIZE_EXPAND_FILL
 	_pages.size_flags_vertical = Control.SIZE_EXPAND_FILL
 	_workspace.add_child(_pages)
 	_transition_dialog = AcceptDialog.new()
+	_transition_dialog.theme = WorkspaceTheme.workspace()
 	_transition_dialog.title = "转换管理"
-	_transition_dialog.size = Vector2i(600, 400)
+	_transition_dialog.size = Vector2i(640, 440)
 	_transition_dialog.get_ok_button().text = "关闭"
+	_transition_dialog.get_ok_button().theme_type_variation = &"ToolbarButton"
 	add_child(_transition_dialog)
-	_edges.reparent(_transition_dialog)
-	_edges.custom_minimum_size = Vector2(560, 320)
+	var dlg_margin := MarginContainer.new()
+	dlg_margin.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	dlg_margin.size_flags_vertical = Control.SIZE_EXPAND_FILL
+	dlg_margin.add_theme_constant_override("margin_left", 12)
+	dlg_margin.add_theme_constant_override("margin_right", 12)
+	dlg_margin.add_theme_constant_override("margin_top", 10)
+	dlg_margin.add_theme_constant_override("margin_bottom", 8)
+	_transition_dialog.add_child(dlg_margin)
+	var dlg_box := VBoxContainer.new()
+	dlg_box.add_theme_constant_override("separation", 10)
+	dlg_margin.add_child(dlg_box)
+	var dlg_header := HBoxContainer.new()
+	dlg_header.add_theme_constant_override("separation", 8)
+	dlg_box.add_child(dlg_header)
+	var dlg_title := Label.new()
+	dlg_title.text = "状态转换列表"
+	dlg_title.theme_type_variation = &"SectionTitle"
+	dlg_header.add_child(dlg_title)
+	var dlg_hint := Label.new()
+	dlg_hint.text = "单击定位连线 · 双击编辑跳转条件"
+	dlg_hint.theme_type_variation = &"TimelineMutedLabel"
+	dlg_hint.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	dlg_hint.horizontal_alignment = HORIZONTAL_ALIGNMENT_RIGHT
+	dlg_header.add_child(dlg_hint)
+	_edges.reparent(dlg_box)
+	_edges.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	_edges.size_flags_vertical = Control.SIZE_EXPAND_FILL
+	_edges.custom_minimum_size = Vector2(560, 260)
+	var dlg_actions := HBoxContainer.new()
+	dlg_actions.add_theme_constant_override("separation", 8)
+	dlg_box.add_child(dlg_actions)
+	_transition_edit_button = _button(dlg_actions, "编辑跳转条件", func() -> void:
+		if _selected_transition != null:
+			open_condition_window(_selected_transition), &"TimelinePrimaryButton")
+	_transition_focus_button = _button(dlg_actions, "定位源状态", func() -> void:
+		if _selected_transition != null and is_instance_valid(graph):
+			var src_node := _node_name(_selected_transition.source)
+			if not src_node.is_empty():
+				graph.focus_node(src_node), &"ToolbarButton")
+	var dlg_spacer := Control.new()
+	dlg_spacer.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	dlg_spacer.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	dlg_actions.add_child(dlg_spacer)
+	_transition_delete_button = _button(dlg_actions, "删除转换", _delete_selected_transition, &"DangerButton")
+	_sync_transition_dialog_actions()
 	# Replace the old help/list column, not Godot's native Inspector.
 	if _graph_page.get_child_count() > 1:
 		var obsolete := _graph_page.get_child(1)
@@ -539,10 +685,28 @@ func ensure_workspace() -> void:
 	blueprint_page.back_requested.connect(_blueprint_back)
 	_role_empty = VBoxContainer.new()
 	_role_empty.size_flags_vertical = Control.SIZE_EXPAND_FILL
+	_role_empty.alignment = BoxContainer.ALIGNMENT_CENTER
 	_pages.add_child(_role_empty)
+	var role_center := CenterContainer.new()
+	role_center.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	role_center.size_flags_vertical = Control.SIZE_EXPAND_FILL
+	_role_empty.add_child(role_center)
+	var role_card := PanelContainer.new()
+	role_card.theme_type_variation = &"SurfaceCard"
+	role_card.custom_minimum_size = Vector2(420, 0)
+	role_center.add_child(role_card)
+	var role_box := VBoxContainer.new()
+	role_box.add_theme_constant_override("separation", 8)
+	role_card.add_child(role_box)
+	var role_title := Label.new()
+	role_title.text = "对象蓝图"
+	role_title.theme_type_variation = &"SectionTitle"
+	role_box.add_child(role_title)
 	var role_hint := Label.new()
 	role_hint.text = "双击文件系统中的蓝图资源开始编辑。\n对象和蓝图的绑定在对象配置资源中完成。\nCtrl+S 保存 · Ctrl+Shift+K 校验"
-	_role_empty.add_child(role_hint)
+	role_hint.theme_type_variation = &"TimelineMutedLabel"
+	role_hint.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
+	role_box.add_child(role_hint)
 	_role_empty.hide()
 	blackboard_panel = BlackboardPanel.new()
 	blackboard_panel.name = "SharedBlackboard"
@@ -553,9 +717,11 @@ func ensure_workspace() -> void:
 	blackboard_home.add_child(blackboard_panel)
 	blackboard_panel.create_requested.connect(_create_blackboard)
 	blackboard_panel.edit_requested.connect(_edit_properties)
-	var toolbar := get_child(0)
-	_button(toolbar, "转换管理", func() -> void: _transition_dialog.popup_centered())
-	_button(toolbar, "对象蓝图", func() -> void: show_role_workspace())
+	var toolbar_target: Node = _toolbar_extra_box if is_instance_valid(_toolbar_extra_box) else get_child(0)
+	_button(toolbar_target, "转换管理", func() -> void:
+		_sync_transition_dialog_actions()
+		_transition_dialog.popup_centered(), &"ToolbarButton")
+	_button(toolbar_target, "对象蓝图", func() -> void: show_role_workspace(), &"ToolbarButton")
 	_blueprint_menu = PopupMenu.new()
 	_blueprint_menu.add_item("新建蓝图", 0)
 	_blueprint_menu.add_item("引用已有蓝图", 1)
@@ -565,35 +731,36 @@ func ensure_workspace() -> void:
 			_prepare_action_dialog(_blueprint_load)
 			_blueprint_load.popup_centered_ratio(0.6))
 	add_child(_blueprint_menu)
-	_blueprint_load = EditorFileDialog.new()
-	_blueprint_load.access = EditorFileDialog.ACCESS_RESOURCES
-	_blueprint_load.file_mode = EditorFileDialog.FILE_MODE_OPEN_FILE
-	_blueprint_load.filters = PackedStringArray(["*.tres ; Blueprint Graph"])
-	_blueprint_load.file_selected.connect(func(path: String) -> void:
-		var resource := ResourceLoader.load(path, "", ResourceLoader.CACHE_MODE_IGNORE)
-		if resource is BlueprintGraph: _finish_blueprint_interval(resource)
-		else: _status.text = "请选择蓝图资源")
-	_blueprint_load.canceled.connect(func() -> void: _blueprint_target.clear())
-	add_child(_blueprint_load)
-	_blueprint_save = EditorFileDialog.new()
-	_blueprint_save.access = EditorFileDialog.ACCESS_RESOURCES
-	_blueprint_save.file_mode = EditorFileDialog.FILE_MODE_SAVE_FILE
-	_blueprint_save.mode_overrides_title = false
-	_blueprint_save.filters = PackedStringArray(["*.tres ; Blueprint Graph"])
-	_blueprint_save.file_selected.connect(_action_blueprint_file_selected)
-	_blueprint_save.canceled.connect(func() -> void:
-		_blueprint_target.clear()
-		_blueprint_extraction.clear())
-	add_child(_blueprint_save)
-	_role_load = EditorFileDialog.new()
-	_role_load.access = EditorFileDialog.ACCESS_RESOURCES
-	_role_load.file_mode = EditorFileDialog.FILE_MODE_OPEN_FILE
-	_role_load.filters = PackedStringArray(["*.tres ; Blueprint Graph"])
-	_role_load.file_selected.connect(func(path: String) -> void:
-		var resource := ResourceLoader.load(path, "", ResourceLoader.CACHE_MODE_IGNORE)
-		if resource is BlueprintGraph: _bind_object_blueprint(resource)
-		else: _status.text = "请选择蓝图资源")
-	add_child(_role_load)
+	if Engine.is_editor_hint():
+		_blueprint_load = EditorFileDialog.new()
+		_blueprint_load.access = EditorFileDialog.ACCESS_RESOURCES
+		_blueprint_load.file_mode = EditorFileDialog.FILE_MODE_OPEN_FILE
+		_blueprint_load.filters = PackedStringArray(["*.tres ; Blueprint Graph"])
+		_blueprint_load.file_selected.connect(func(path: String) -> void:
+			var resource := ResourceLoader.load(path, "", ResourceLoader.CACHE_MODE_IGNORE)
+			if resource is BlueprintGraph: _finish_blueprint_interval(resource)
+			else: _status.text = "请选择蓝图资源")
+		_blueprint_load.canceled.connect(func() -> void: _blueprint_target.clear())
+		add_child(_blueprint_load)
+		_blueprint_save = EditorFileDialog.new()
+		_blueprint_save.access = EditorFileDialog.ACCESS_RESOURCES
+		_blueprint_save.file_mode = EditorFileDialog.FILE_MODE_SAVE_FILE
+		_blueprint_save.mode_overrides_title = false
+		_blueprint_save.filters = PackedStringArray(["*.tres ; Blueprint Graph"])
+		_blueprint_save.file_selected.connect(_action_blueprint_file_selected)
+		_blueprint_save.canceled.connect(func() -> void:
+			_blueprint_target.clear()
+			_blueprint_extraction.clear())
+		add_child(_blueprint_save)
+		_role_load = EditorFileDialog.new()
+		_role_load.access = EditorFileDialog.ACCESS_RESOURCES
+		_role_load.file_mode = EditorFileDialog.FILE_MODE_OPEN_FILE
+		_role_load.filters = PackedStringArray(["*.tres ; Blueprint Graph"])
+		_role_load.file_selected.connect(func(path: String) -> void:
+			var resource := ResourceLoader.load(path, "", ResourceLoader.CACHE_MODE_IGNORE)
+			if resource is BlueprintGraph: _bind_object_blueprint(resource)
+			else: _status.text = "请选择蓝图资源")
+		add_child(_role_load)
 
 
 func park_blackboard() -> void:
@@ -637,7 +804,7 @@ func show_role_workspace() -> void:
 		var previous_graph: Resource = blueprint_page.document
 		blueprint_page.set_graph(object_blueprint(), shared_schema(), "对象蓝图")
 		blueprint_page.set_back_label("← 返回 FSM")
-		if previous_graph != object_blueprint(): _inspect(object_blueprint())
+		if previous_graph != object_blueprint(): _inspect(object_blueprint(), null, false)
 	else:
 		blueprint_page.hide()
 		_role_empty.show()
@@ -716,6 +883,7 @@ func _choose_blueprint_interval(row: int, frame: int) -> void:
 	if _new_interval_bounds(row, frame).x < 0: return
 	_blueprint_extraction.clear()
 	_blueprint_target = {"clip": _clip, "track": _clip.tracks[row], "frame": frame}
+	_prepare_action_dialog(_blueprint_menu)
 	_blueprint_menu.position = Vector2i(timeline.get_screen_transform() * timeline.get_local_mouse_position())
 	_blueprint_menu.popup()
 
@@ -742,9 +910,38 @@ func _request_action_blueprint_file(title: String, graph_name: String) -> void:
 	_blueprint_save.popup_centered_ratio(0.6)
 
 
+func _action_host_window() -> Window:
+	if is_instance_valid(_action_page) and _action_page.has_method("get_host_window"):
+		var host: Window = _action_page.get_host_window()
+		if is_instance_valid(host): return host
+	if _uses_dock_host() and not _action_tab_id.is_empty():
+		var win: Window = document_host.get_sub_editor_window(_action_tab_id)
+		if is_instance_valid(win): return win
+	if is_instance_valid(_action_window) and _action_window.visible:
+		return _action_window
+	return get_window()
+
+
 func _prepare_action_dialog(dialog: Window) -> void:
-	var target: Node = _action_window if is_instance_valid(_action_window) and _action_window.visible else self
-	if dialog.get_parent() != target: dialog.reparent(target)
+	if not is_instance_valid(dialog): return
+	var host := _action_host_window()
+	var target: Node = host if is_instance_valid(host) else self
+	if dialog.get_parent() != target:
+		if dialog.get_parent() != null:
+			dialog.reparent(target, false)
+		else:
+			target.add_child(dialog)
+
+
+func _park_action_popups() -> void:
+	for popup in [_blueprint_menu, _blueprint_load, _blueprint_save]:
+		if is_instance_valid(popup):
+			if popup.visible: popup.hide()
+			if popup.get_parent() != self:
+				if popup.get_parent() != null:
+					popup.reparent(self, false)
+				else:
+					add_child(popup)
 
 
 func _action_blueprint_file_selected(path: String) -> void:
@@ -890,8 +1087,9 @@ func _set_document(resource: Definition, path: String, resolve_context: bool = t
 	dirty = false
 	_saved_signature = Signature.signature(document_root())
 	_reset_graph_view = true
+	_close_config_drawer(false)
 	refresh()
-	_inspect(definition)
+	_inspect(definition, null, false)
 	if _top_role_mode: show_role_workspace()
 
 
@@ -908,6 +1106,7 @@ func refresh() -> void:
 	ensure_graph_interaction()
 	graph.minimap_enabled = false
 	graph.clear_transitions()
+	_rebuilding_graph = true
 	for child in graph.get_children():
 		if child is GraphNode:
 			graph.remove_child(child)
@@ -919,58 +1118,57 @@ func refresh() -> void:
 		var node := GraphNode.new()
 		node.auto_translate_mode = Node.AUTO_TRANSLATE_MODE_DISABLED
 		node.name = "State_%s" % index
-		node.custom_minimum_size.x = 148
-		var kind_label: String = ["", "[别名] ", "[导管] ", "[2D 混合] "][state.kind] if state.kind in [0, 1, 2, 3] else "[无效] "
-		node.title = ("▶ " if state.id == definition.initial_state else "") + kind_label + _state_title(state)
+		node.custom_minimum_size.x = 164
+		node.title = _state_title(state)
 		node.tooltip_text = "双击状态图块打开动作编辑；从左右边缘锚点拉线（或右键「创建转换」），上下边缘进线。" if state.is_concrete() else "点击配置此图块；从左右边缘锚点拉线或右键「创建转换」连出。只有 Single 别名允许从上下边缘连入。"
+		if state.kind == State.Kind.CONDUIT:
+			node.tooltip_text += "\n公共条件 → 按优先级选择出口"
 		node.position_offset = state.editor_position
-		var body := VBoxContainer.new()
-		node.add_child(body)
-		var action_label := Label.new()
-		action_label.name = "ActionName"
-		action_label.mouse_filter = Control.MOUSE_FILTER_IGNORE
-		action_label.tooltip_text = "双击打开动作编辑：轨道、帧事件、区间与动画预览。"
-		if state.kind == State.Kind.STATE:
-			var has_animation := state.action != null and not state.action.animation_name.is_empty()
-			if has_animation:
-				action_label.text = String(state.action.animation_name)
-			elif state.action != null and not state.action.display_name.is_empty() and state.action.display_name != state.display_name:
-				action_label.text = state.action.display_name
+		if state.kind != State.Kind.CONDUIT:
+			var body := VBoxContainer.new()
+			node.add_child(body)
+			var action_label := Label.new()
+			action_label.name = "ActionName"
+			action_label.mouse_filter = Control.MOUSE_FILTER_IGNORE
+			action_label.add_theme_font_size_override("font_size", 11)
+			action_label.add_theme_color_override("font_color", WorkspaceTheme.MUTED)
+			action_label.tooltip_text = "双击打开动作编辑：轨道、帧事件、区间与动画预览。"
+			if state.kind == State.Kind.STATE:
+				var has_animation := state.action != null and not state.action.animation_name.is_empty()
+				if has_animation:
+					action_label.text = String(state.action.animation_name)
+				elif state.action != null and not state.action.display_name.is_empty() and state.action.display_name != state.display_name:
+					action_label.text = state.action.display_name
+				else:
+					action_label.text = "未绑定动画"
+					action_label.add_theme_color_override("font_color", WorkspaceTheme.MUTED)
+			elif state.kind == State.Kind.BLEND_2D:
+				action_label.text = "%s / %s · %d 个采样点" % [state.blend_space.x_parameter, state.blend_space.y_parameter, state.blend_space.points.size()] if state.blend_space != null else "双击配置二维动画混合"
+				if state.blend_space == null:
+					action_label.add_theme_color_override("font_color", WorkspaceTheme.MUTED)
+				action_label.tooltip_text = "双击编辑二维动画混合空间与预览；动作时间轴管理同一状态的事件和区间。"
+			elif state.kind == State.Kind.ALIAS:
+				var member_names := PackedStringArray()
+				for member in state.alias_states:
+					var selected := definition.find_state(member)
+					member_names.append(_state_title(selected) if selected != null else "已失效状态")
+				action_label.text = ["Single", "AnyState", "Normal"][state.alias_mode] if state.alias_mode in [0, 1, 2] else "无效模式"
+				action_label.text += " · 全部状态" if state.alias_mode == State.AliasMode.ANYSTATE else " · " + ("、".join(member_names) if not member_names.is_empty() else "请选择状态")
+				action_label.tooltip_text = "在 Inspector 中选择模式与引用状态；别名不持有独立动作。"
 			else:
-				action_label.text = "未绑定动画"
-				action_label.add_theme_color_override("font_color", WorkspaceTheme.MUTED)
-		elif state.kind == State.Kind.BLEND_2D:
-			action_label.text = "%s / %s · %d 个采样点" % [state.blend_space.x_parameter, state.blend_space.y_parameter, state.blend_space.points.size()] if state.blend_space != null else "双击配置二维动画混合"
-			action_label.tooltip_text = "双击编辑二维动画混合空间与预览；动作时间轴管理同一状态的事件和区间。"
-		elif state.kind == State.Kind.ALIAS:
-			var member_names := PackedStringArray()
-			for member in state.alias_states:
-				var selected := definition.find_state(member)
-				member_names.append(_state_title(selected) if selected != null else "已失效状态")
-			action_label.text = ["Single", "AnyState", "Normal"][state.alias_mode] if state.alias_mode in [0, 1, 2] else "无效模式"
-			action_label.text += " · 全部状态" if state.alias_mode == State.AliasMode.ANYSTATE else " · " + ("、".join(member_names) if not member_names.is_empty() else "请选择状态")
-			action_label.tooltip_text = "在 Inspector 中选择模式与引用状态；别名不持有独立动作。"
-		elif state.kind == State.Kind.CONDUIT:
-			action_label.text = "公共条件 → 按优先级选择出口"
-			action_label.tooltip_text = "在 Inspector 配置导管公共条件；完整路径不可通行时保留原状态。"
-		else:
-			action_label.text = "无效状态"
-		if not state.is_concrete():
-			var tint := Color("ae8cdb") if state.kind == State.Kind.ALIAS else Color("66c99a")
-			for style_name in ["titlebar", "titlebar_selected"]:
-				var style := node.get_theme_stylebox(style_name).duplicate() as StyleBoxFlat
-				if style != null:
-					style.bg_color = tint.darkened(0.65 if style_name == "titlebar" else 0.4)
-					node.add_theme_stylebox_override(style_name, style)
-		body.add_child(action_label)
+				action_label.text = "无效状态"
+				action_label.add_theme_color_override("font_color", WorkspaceTheme.DANGER)
+			body.add_child(action_label)
 		var category: String = ["state", "alias", "conduit", "blend"][state.kind] if state.kind in [0, 1, 2, 3] else "state"
 		graph.add_child(node)
-		preload("res://addons/projectx_fsm/editor/node_style.gd").apply(node, category)
+		preload("res://addons/projectx_fsm/editor/node_style.gd").apply(node, category, {"entry": state.id == definition.initial_state})
 		graph.set_node_metadata(node.name, state.accepts_incoming(), category)
 		_node_ids[node.name] = state.id
-		node.node_selected.connect(_select_state.bind(state))
+		node.node_selected.connect(_on_graph_node_selected.bind(state))
+		node.node_deselected.connect(_on_graph_node_deselected.bind(state))
 		node.dragged.connect(func(from: Vector2, to: Vector2) -> void:
 			if from != to: _edit_properties(state, {"editor_position": to}, "移动状态"))
+	_rebuilding_graph = false
 	var visual_transitions: Array[Dictionary] = []
 	for edge in definition.transitions:
 		if edge == null: continue
@@ -1003,8 +1201,11 @@ func refresh() -> void:
 			_highlight_transition(_selected_transition)
 		else:
 			_selected_transition = null
-			_inspect(definition)
-	if _selected_state != null and not definition.states.has(_selected_state): _selected_state = null
+			_close_config_drawer(false)
+	_sync_transition_dialog_actions()
+	if _selected_state != null and not definition.states.has(_selected_state):
+		_selected_state = null
+		_close_config_drawer(false)
 	if _blend_state != null:
 		if not definition.states.has(_blend_state) or _blend_state.kind != State.Kind.BLEND_2D or _blend_state.blend_space == null:
 			_close_blend_window()
@@ -1038,8 +1239,8 @@ func refresh() -> void:
 	_title.text = ("* " if dirty else "") + (document_file().get_file() if not document_file().is_empty() else "未保存对象配置" if entity_profile != null else "未保存 FSM")
 	_status.text = "从状态左右锚点拉线或右键「创建转换」（统一左右出线、上下进线）；单击连线预览融合，双击或右键配置跳转条件。"
 	if _selected_transition != null: _status.text = "已选中转换：" + _transition_label(_selected_transition)
-	if is_instance_valid(_action_window) and _action_window.visible and _selected_transition == null:
-		_status.text = "Timeline 已在独立窗口打开，可同时编辑状态图；双击另一状态切换时间轴。"
+	if is_action_window_open() and _selected_transition == null:
+		_status.text = "Timeline 已打开，可自由停靠分屏或独立显示；双击另一状态切换时间轴。"
 	if is_instance_valid(blueprint_page) and blueprint_page.visible:
 		_status.text = "蓝图与动作时间轴共用保存入口和撤销历史。"
 	if _top_role_mode: show_role_workspace()
@@ -1069,12 +1270,68 @@ func _show_graph_page() -> void:
 	_close_blend_window()
 	if is_instance_valid(_graph_page): _graph_page.show()
 	if is_instance_valid(blackboard_panel): blackboard_panel.show()
-	if is_instance_valid(_status): _status.text = "双击 State 编辑 Timeline；在右侧配置标签编辑属性，切换黑板标签查看共享数据。"
+	if is_instance_valid(_status): _status.text = "单击状态或连线在左上角抽屉编辑配置；双击 State 编辑 Timeline；右侧可查看共享黑板。"
+
+
+func _uses_dock_host() -> bool:
+	return is_instance_valid(document_host) and document_host.has_method("open_sub_editor_tab")
+
+
+func is_action_window_open() -> bool:
+	if _uses_dock_host() and not _action_tab_id.is_empty():
+		return document_host.is_sub_editor_open(_action_tab_id)
+	return is_instance_valid(_action_window) and _action_window.visible
+
+
+func is_blend_window_open() -> bool:
+	if _uses_dock_host() and not _blend_tab_id.is_empty():
+		return document_host.is_sub_editor_open(_blend_tab_id)
+	return is_instance_valid(_blend_window) and _blend_window.visible
+
+
+func is_condition_window_open() -> bool:
+	if _uses_dock_host() and not _condition_tab_id.is_empty():
+		return document_host.is_sub_editor_open(_condition_tab_id)
+	return is_instance_valid(_condition_window) and _condition_window.visible
+
+
+func prepare_for_reparent() -> void:
+	for popup in [_context_menu, _transition_menu]:
+		if is_instance_valid(popup) and popup.visible:
+			popup.hide()
+	if is_instance_valid(graph):
+		_reparent_graph_scroll = graph.scroll_offset
+		_reparent_graph_zoom = graph.zoom
+		_has_reparent_graph_state = true
+	if is_instance_valid(preview):
+		preview.release_camera()
+	if is_instance_valid(_shared_transition_viewer):
+		_shared_transition_viewer.release_camera()
+
+
+func after_reparent() -> void:
+	owner = null
+	size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	size_flags_vertical = Control.SIZE_EXPAND_FILL
+	if _has_reparent_graph_state and is_instance_valid(graph):
+		var saved_zoom := _reparent_graph_zoom
+		var saved_scroll := _reparent_graph_scroll
+		_has_reparent_graph_state = false
+		graph.zoom = saved_zoom
+		graph.scroll_offset = saved_scroll
+		graph.call_deferred("set", "zoom", saved_zoom)
+		graph.call_deferred("set", "scroll_offset", saved_scroll)
+		graph.queue_redraw()
+
+
+func _action_tab_title() -> String:
+	var doc_label := document_file().get_file() if not document_file().is_empty() else "未保存对象配置" if entity_profile != null else "未保存 FSM"
+	var state_label := _state_title(_action_state) if _action_state != null else "动作"
+	return "Timeline · %s · %s" % [state_label, doc_label]
 
 
 func _show_action_page() -> void:
 	if _clip == null or not is_instance_valid(_action_page): return
-	ensure_action_window()
 	if _action_state == null: _action_state = _selected_state
 	_document_toolbar.visible = not _top_role_mode
 	if is_instance_valid(blueprint_page): blueprint_page.hide()
@@ -1084,10 +1341,86 @@ func _show_action_page() -> void:
 	_set_action_preview()
 	_action_page.set_heading(_action_state, _clip)
 	_action_page.show()
-	_update_action_window_title()
-	_action_window.show_workspace()
+	if _uses_dock_host():
+		_action_tab_id = document_host.open_sub_editor_tab(
+			self,
+			"action",
+			_action_page,
+			_action_tab_title(),
+			"action_timeline",
+			Vector2i(1100, 800),
+			Vector2i(720, 560),
+			{
+				"tooltip": _action_tab_title(),
+				"on_activated": func() -> void:
+					if is_instance_valid(_action_page) and _action_page.has_method("resume_preview"):
+						_action_page.resume_preview(),
+				"on_deactivated": func() -> void:
+					if is_instance_valid(_action_page) and _action_page.has_method("suspend_preview"):
+						_action_page.suspend_preview(true),
+				"on_before_reparent": _prepare_action_reparent,
+				"on_after_reparent": _after_action_reparent,
+				"on_closed": _on_action_tab_closed,
+				"on_shortcut": _handle_action_shortcut,
+			}
+		)
+		_update_action_window_title()
+	else:
+		ensure_action_window()
+		_update_action_window_title()
+		_action_window.show_workspace()
 	if is_instance_valid(blackboard_panel): blackboard_panel.show()
-	if is_instance_valid(_status): _status.text = "Timeline 已在独立窗口打开，可同时编辑状态图；双击另一状态切换时间轴。"
+	if is_instance_valid(_status): _status.text = "Timeline 已打开，可自由停靠分屏或独立显示；双击另一状态切换时间轴。"
+
+
+func _prepare_action_reparent() -> void:
+	_park_action_popups()
+	if is_instance_valid(_action_page) and _action_page.has_method("prepare_for_reparent"):
+		_action_page.prepare_for_reparent()
+
+
+func _after_action_reparent() -> void:
+	if is_instance_valid(_action_page) and _action_page.has_method("after_reparent"):
+		_action_page.after_reparent()
+
+
+func _on_action_tab_closed() -> void:
+	_park_action_popups()
+	_action_tab_id = ""
+	if is_instance_valid(_action_page):
+		_action_page.suspend()
+		_action_page.hide()
+		if _action_page.get_parent() != self:
+			if _action_page.get_parent() != null:
+				_action_page.reparent(self, false)
+			else:
+				add_child(_action_page)
+
+
+func _handle_action_shortcut(event: InputEventKey) -> bool:
+	if event.keycode == KEY_S:
+		if event.shift_pressed and is_instance_valid(document_host) and document_host.has_method("save_all"):
+			timeline._finish_rename(true)
+			document_host.save_all()
+			return true
+		timeline._finish_rename(true)
+		save_document()
+		return true
+	if event.shift_pressed and event.keycode == KEY_K:
+		validate_document()
+		return true
+	if event.keycode in [KEY_Z, KEY_Y]:
+		if undo_manager == null and not is_instance_valid(document_host):
+			return false
+		if is_instance_valid(document_host):
+			document_host.undo_editor(self, event.keycode == KEY_Y or event.shift_pressed)
+			return true
+		var history: UndoRedo = history_provider.call(_clip if _clip != null else definition) if history_provider.is_valid() else undo_manager.get_history_undo_redo(undo_manager.get_object_history_id(self))
+		if event.keycode == KEY_Y or event.shift_pressed:
+			if history.has_redo(): history.redo()
+		elif history.has_undo(): history.undo()
+		return true
+	return false
 
 
 func acquire_transition_viewer() -> Control:
@@ -1099,7 +1432,8 @@ func acquire_transition_viewer() -> Control:
 	if not is_instance_valid(_shared_transition_viewer):
 		var PreviewControl = preload("res://addons/projectx_fsm/editor/animation_preview.gd")
 		_shared_transition_viewer = PreviewControl.new()
-		_shared_transition_viewer.minimum_view_size = Vector2(160, 200)
+		_shared_transition_viewer.minimum_view_size = Vector2(160, 152)
+		_shared_transition_viewer.set_compact_mode(true)
 		_transition_viewer_home.add_child(_shared_transition_viewer)
 	return _shared_transition_viewer
 
@@ -1116,6 +1450,8 @@ func park_transition_viewer() -> void:
 
 func ensure_action_window() -> void:
 	if not is_instance_valid(_action_page): return
+	if _uses_dock_host():
+		return
 	var was_open := _action_page.visible
 	var previous_rect := Rect2i()
 	if is_instance_valid(_action_window) and _action_window.get_script() != TimelineWindow:
@@ -1155,20 +1491,40 @@ func ensure_action_window() -> void:
 
 func set_action_window_always_on_top(enabled: bool) -> void:
 	_action_window_pinned = enabled
+	if _uses_dock_host():
+		if not _action_tab_id.is_empty():
+			var win: Window = document_host.get_sub_editor_window(_action_tab_id)
+			if is_instance_valid(win) and win.has_method("set_pinned"):
+				win.set_pinned(enabled)
+		return
 	ensure_action_window()
 
 
 func _close_action_window() -> void:
+	_park_action_popups()
+	if _uses_dock_host() and not _action_tab_id.is_empty():
+		var tid := _action_tab_id
+		_action_tab_id = ""
+		document_host.close_sub_editor_tab(tid, true)
 	if is_instance_valid(_action_page):
 		_action_page.suspend()
 		_action_page.hide()
+		if _uses_dock_host() and _action_page.get_parent() != self:
+			if _action_page.get_parent() != null:
+				_action_page.reparent(self, false)
+			else:
+				add_child(_action_page)
 	if is_instance_valid(_action_window): _action_window.hide()
 
 
 func _update_action_window_title() -> void:
-	if not is_instance_valid(_action_window) or _action_state == null: return
-	_action_window.set_caption("%sTimeline · %s · %s" % ["* " if dirty else "", _state_title(_action_state),
-		document_file().get_file() if not document_file().is_empty() else "未保存对象配置" if entity_profile != null else "未保存 FSM"])
+	if _action_state == null: return
+	var clean_title := _action_tab_title()
+	if _uses_dock_host() and not _action_tab_id.is_empty():
+		document_host.update_sub_editor_tab(_action_tab_id, clean_title, dirty, clean_title)
+		return
+	if not is_instance_valid(_action_window): return
+	_action_window.set_caption(("* " if dirty else "") + clean_title)
 
 
 func _on_action_window_input(event: InputEvent) -> void:
@@ -1210,6 +1566,9 @@ func ensure_graph_interaction() -> void:
 				if child is Button and child.text == entry[0]: exists = true
 			if not exists: _button(tools, entry[0], entry[1])
 	graph.ensure_layers()
+	if is_instance_valid(config_drawer):
+		config_drawer.bind_graph_menu_avoidance(graph)
+		graph.register_overlay_exclusion(config_drawer)
 	_ensure_history_hud()
 	for binding in [
 		[&"connections_picked", _on_connections_picked],
@@ -1218,6 +1577,8 @@ func ensure_graph_interaction() -> void:
 		[&"connection_selection_cleared", _clear_transition_selection],
 		[&"pending_connection_canceled", _on_pending_connection_canceled],
 		[&"state_open_requested", _on_state_open_requested],
+		[&"state_clicked", _on_state_clicked],
+		[&"empty_clicked", _on_graph_empty_clicked],
 	]:
 		if not graph.is_connected(binding[0], binding[1]): graph.connect(binding[0], binding[1])
 	if _transition_menu == null:
@@ -1251,7 +1612,7 @@ func ensure_timeline_interaction() -> void:
 		for binding in timeline.item_selected.get_connections():
 			timeline.item_selected.disconnect(binding.callable)
 		timeline.item_selected.connect(_select_timeline_item)
-	for binding in [[&"track_selected", _select_timeline_track], [&"delete_requested", _delete_item],
+	for binding in [[&"track_selected", _select_timeline_track], [&"empty_clicked", _on_timeline_empty_clicked], [&"delete_requested", _delete_item],
 		[&"track_reorder_requested", _reorder_track], [&"track_toggle_requested", _toggle_track_enabled],
 		[&"copy_requested", _copy_timeline_selection], [&"paste_requested", _paste_timeline_selection],
 		[&"interval_create_requested", _add_interval], [&"track_create_requested", _add_track]]:
@@ -1286,7 +1647,7 @@ func _select_timeline_item(item: Resource) -> void:
 	graph.clear_connection_selection(false)
 	_selected_item = item
 	_selected_track = null
-	_inspect(item)
+	_inspect_in_timeline(item)
 
 
 func _select_timeline_track(index: int) -> void:
@@ -1297,7 +1658,13 @@ func _select_timeline_track(index: int) -> void:
 		_edit_properties(_clip, {"tracks": _clip.materialized_tracks()}, "补齐轨道配置")
 	_selected_track = _clip.tracks[index]
 	_selected_item = null
-	_inspect(_selected_track)
+	_inspect_in_timeline(_selected_track)
+
+
+func _on_timeline_empty_clicked() -> void:
+	_selected_item = null
+	_selected_track = null
+	_close_config_drawer(true)
 
 
 func _sync_timeline_selection() -> void:
@@ -1310,7 +1677,7 @@ func _sync_timeline_selection() -> void:
 		_selected_item = null
 		_selected_track = null
 		timeline.clear_selection()
-		if removed: _inspect(_clip if _clip != null else definition)
+		if removed: _close_config_drawer(true)
 
 
 func _on_transition_list_selected(index: int) -> void:
@@ -1335,6 +1702,16 @@ func _on_connection_open_requested(transition_id: StringName) -> void:
 			return
 
 
+func _sync_transition_dialog_actions() -> void:
+	var has_edge := _selected_transition != null and definition != null and definition.transitions.has(_selected_transition)
+	if is_instance_valid(_transition_edit_button):
+		_transition_edit_button.disabled = not has_edge
+	if is_instance_valid(_transition_focus_button):
+		_transition_focus_button.disabled = not has_edge
+	if is_instance_valid(_transition_delete_button):
+		_transition_delete_button.disabled = not has_edge
+
+
 func _select_transition(edge: Edge) -> void:
 	if edge == null or not definition.transitions.has(edge): return
 	if is_instance_valid(blueprint_page): blueprint_page.hide()
@@ -1342,9 +1719,10 @@ func _select_transition(edge: Edge) -> void:
 	if is_instance_valid(blackboard_panel): blackboard_panel.show()
 	_selected_transition = edge
 	_highlight_transition(edge)
+	_sync_transition_dialog_actions()
 	_status.text = "已选中转换：" + _transition_label(edge)
 	_inspect(edge)
-	if is_instance_valid(_condition_window) and _condition_window.visible:
+	if is_condition_window_open():
 		_condition_edge = edge
 		if is_instance_valid(_condition_panel):
 			if _condition_definition != definition:
@@ -1372,6 +1750,7 @@ func _on_pending_connection_canceled() -> void:
 
 func _clear_transition_selection() -> void:
 	_selected_transition = null
+	_sync_transition_dialog_actions()
 	if is_instance_valid(_edges): _edges.deselect_all()
 	if is_instance_valid(_status): _status.text = "点击连线配置跳转条件；选中后可用 Delete 或右键删除转换。"
 
@@ -1502,20 +1881,25 @@ func _delete_selected_transition() -> void:
 	_edit_properties(definition, {"transitions": _transitions_without(_selected_transition)}, "删除状态转换")
 	_clear_transition_selection()
 	graph.clear_connection_selection(false)
-	_inspect(definition)
+	_close_config_drawer(false)
 
 
 func _unhandled_key_input(event: InputEvent) -> void:
-	if is_visible_in_tree() and event is InputEventKey and event.pressed and not event.echo and (event.ctrl_pressed or event.meta_pressed):
-		if event.keycode == KEY_S:
-			save_document()
-			get_viewport().set_input_as_handled()
-			return
-		if event.shift_pressed and event.keycode == KEY_K:
-			if _editing_standalone: blueprint_page.validate_graph()
-			else: validate_document()
-			get_viewport().set_input_as_handled()
-			return
+	if is_visible_in_tree() and event is InputEventKey and event.pressed and not event.echo:
+		if event.keycode == KEY_ESCAPE and not event.ctrl_pressed and not event.meta_pressed and not event.alt_pressed:
+			if is_instance_valid(config_drawer) and config_drawer.handle_escape():
+				get_viewport().set_input_as_handled()
+				return
+		if event.ctrl_pressed or event.meta_pressed:
+			if event.keycode == KEY_S:
+				save_document()
+				get_viewport().set_input_as_handled()
+				return
+			if event.shift_pressed and event.keycode == KEY_K:
+				if _editing_standalone: blueprint_page.validate_graph()
+				else: validate_document()
+				get_viewport().set_input_as_handled()
+				return
 	if not is_visible_in_tree() or not is_instance_valid(_edges) or not _edges.has_focus(): return
 	if event is InputEventKey and event.pressed and not event.echo and event.keycode == KEY_DELETE and _selected_transition != null:
 		get_viewport().set_input_as_handled()
@@ -1528,13 +1912,53 @@ func _node_name(id: StringName) -> StringName:
 	return &""
 
 
+func _on_graph_node_selected(state: State) -> void:
+	if _rebuilding_graph: return
+	if is_instance_valid(graph) and graph.get_selected_node_names().size() > 1:
+		_clear_transition_selection()
+		graph.clear_connection_selection(false)
+		_selected_state = null
+		_close_config_drawer(false)
+		return
+	_select_state(state)
+
+
+func _on_graph_node_deselected(_state: State) -> void:
+	if _rebuilding_graph: return
+	call_deferred("_sync_graph_deselection")
+
+
+func _sync_graph_deselection() -> void:
+	if _rebuilding_graph or not is_instance_valid(graph): return
+	if graph.get_selected_node_names().is_empty() and _selected_transition == null:
+		_selected_state = null
+		_close_config_drawer(false)
+
+
+func _on_state_clicked(node_name: StringName) -> void:
+	if not _node_ids.has(node_name) or definition == null: return
+	var state := definition.find_state(_node_ids[node_name])
+	if state != null:
+		_select_state(state)
+
+
+func _on_graph_empty_clicked() -> void:
+	_selected_state = null
+	_clear_transition_selection()
+	if is_instance_valid(graph):
+		for child in graph.get_children():
+			if child is GraphNode:
+				child.selected = false
+	_close_config_drawer(false)
+
+
 func _select_state(state: State) -> void:
 	_clear_transition_selection()
 	graph.clear_connection_selection(false)
 	_selected_state = state
 	# Selecting graph nodes must not retarget an already-open timeline.
-	if (_action_state != null and is_instance_valid(_action_window) and _action_window.visible) or (_blend_state != null and is_instance_valid(_blend_window) and _blend_window.visible):
-		_inspect(state)
+	if (_action_state != null and is_action_window_open()) or (_blend_state != null and is_blend_window_open()):
+		_inspect(state, null, true)
 		return
 	_action_state = null
 	_clip = state.action if state.is_concrete() else null
@@ -1545,25 +1969,107 @@ func _select_state(state: State) -> void:
 	if is_instance_valid(_action_page) and _action_page.visible:
 		_action_page.set_entity_profile(entity_profile, _clip)
 		_set_action_preview()
-	_inspect(state)
+	_inspect(state, null, true)
 
 
-func _inspect(resource: Resource, context: Resource = null) -> void:
-	if resource == null or not Engine.is_editor_hint(): return
-	if is_instance_valid(document_host):
-		document_host.inspect_resource(self, resource, context)
+func get_config_drawer(resource: Resource = null) -> Control:
+	if is_instance_valid(_action_page) and is_action_window_open():
+		if _inspect_prefers_timeline:
+			return _action_page.get_config_drawer()
+		if resource != null and (resource is Clip or resource is Track or resource is Interval or resource is FrameEvent \
+				or (_clip != null and _contains_resource(_clip, resource, {}))):
+			return _action_page.get_config_drawer()
+	return config_drawer
+
+
+func close_config_drawer(prefer_timeline: bool = false) -> void:
+	_close_config_drawer(prefer_timeline)
+
+
+func _close_config_drawer(prefer_timeline: bool = false) -> void:
+	if prefer_timeline:
+		if is_instance_valid(_action_page):
+			var drawer: Control = _action_page.get_config_drawer()
+			if is_instance_valid(drawer) and drawer.is_open():
+				drawer.close_drawer(true)
 		return
-	_inspecting_internal = true
-	EditorInterface.edit_resource(resource)
-	_inspecting_internal = false
+	if is_instance_valid(config_drawer) and config_drawer.is_open():
+		config_drawer.close_drawer(true)
+
+
+func _inspect_in_timeline(resource: Resource, context: Resource = null, reveal: bool = true) -> void:
+	var prev := _inspect_prefers_timeline
+	_inspect_prefers_timeline = true
+	_inspect(resource, context, reveal)
+	_inspect_prefers_timeline = prev
+
+
+func _inspect(resource: Resource, context: Resource = null, reveal: bool = true) -> void:
+	if resource == null: return
+	if is_instance_valid(document_host):
+		document_host.inspect_resource(self, resource, context, reveal)
+		return
+	if not reveal:
+		return
+	var target_drawer := get_config_drawer(resource)
+	if is_instance_valid(target_drawer):
+		_inspect_in_local_drawer(target_drawer, resource, context)
+		return
+	if Engine.is_editor_hint():
+		_inspecting_internal = true
+		EditorInterface.edit_resource(resource)
+		_inspecting_internal = false
+
+
+func _ensure_standalone_property_panel() -> Control:
+	if not is_instance_valid(_standalone_property_parking):
+		_standalone_property_parking = Control.new()
+		_standalone_property_parking.name = "StandalonePropertyParking"
+		_standalone_property_parking.hide()
+		add_child(_standalone_property_parking)
+	if not is_instance_valid(_standalone_property_panel):
+		_standalone_property_panel = PropertyPanel.new()
+		_standalone_property_panel.set_drawer_mode(true)
+		_standalone_property_panel.save_requested.connect(func(_owner: Control) -> void: save_document())
+		_standalone_property_panel.inspection_requested.connect(func(_owner: Control, res: Resource, ctx: Resource) -> void:
+			_inspect(res, ctx, true))
+		_standalone_property_panel.header_changed.connect(func(title: String, subtitle: String, accent: Color) -> void:
+			for d in [config_drawer, _action_page.get_config_drawer() if is_instance_valid(_action_page) else null]:
+				if is_instance_valid(d) and d.get_content() == _standalone_property_panel:
+					d.set_header(title, subtitle, accent))
+		_standalone_property_parking.add_child(_standalone_property_panel)
+	return _standalone_property_panel
+
+
+func _inspect_in_local_drawer(target_drawer: Control, resource: Resource, context: Resource = null) -> void:
+	var panel := _ensure_standalone_property_panel()
+	for d in [config_drawer, _action_page.get_config_drawer() if is_instance_valid(_action_page) else null]:
+		if is_instance_valid(d) and d != target_drawer and d.get_content() == panel:
+			d.close_drawer(false)
+	if not target_drawer.content_detached.is_connected(_on_local_drawer_content_detached):
+		target_drawer.content_detached.connect(_on_local_drawer_content_detached)
+	panel.set_drawer_mode(true)
+	panel.inspect_resource(self, resource, context, false)
+	target_drawer.open_content(panel.drawer_title(), panel.drawer_subtitle(), panel, panel.drawer_accent_color(), true)
+
+
+func _on_local_drawer_content_detached(content: Control) -> void:
+	if content == _standalone_property_panel and is_instance_valid(_standalone_property_panel):
+		park_transition_viewer()
+		_standalone_property_panel.hide()
+		if is_instance_valid(_standalone_property_parking) and _standalone_property_panel.get_parent() != _standalone_property_parking:
+			if _standalone_property_panel.get_parent() != null:
+				_standalone_property_panel.reparent(_standalone_property_parking, false)
+			else:
+				_standalone_property_parking.add_child(_standalone_property_panel)
 
 
 func _inspect_selected_state() -> void:
-	_inspect(_action_state if _action_state != null else _selected_state)
+	_inspect_in_timeline(_action_state if _action_state != null else _selected_state, null, true)
 
 
 func _inspect_selected_action() -> void:
-	_inspect(_clip)
+	_inspect_in_timeline(_clip, null, true)
 
 
 func inspector_edited(_property: StringName) -> void:
@@ -1721,12 +2227,11 @@ func _open_action_timeline() -> void:
 	ensure_timeline_interaction()
 	if _selected_state == null: return
 	if not _selected_state.is_concrete():
-		_inspect(_selected_state)
-		_status.text = "别名引用已有状态动作；导管仅聚合条件，不持有动作。请在 Inspector 配置。"
+		_inspect(_selected_state, null, true)
+		_status.text = "别名引用已有状态动作；导管仅聚合条件，不持有动作。请在左上角配置抽屉配置。"
 		return
 	if _action_state == _selected_state and _clip != null and _clip == _selected_state.action:
 		_show_action_page()
-		_inspect(_clip)
 		return
 	_action_state = _selected_state
 	_selected_item = null
@@ -1742,7 +2247,7 @@ func _open_action_timeline() -> void:
 	_action_page.set_entity_profile(entity_profile, _clip)
 	_set_action_preview()
 	_show_action_page()
-	_inspect(_clip)
+	_close_config_drawer(true)
 
 
 func _sync_action_timing(fps: float) -> void:
@@ -1820,6 +2325,12 @@ func _delete_states(names: Array[StringName]) -> void:
 		if members != state.alias_states:
 			edits.append({"object": state, "changes": {"alias_states": members}})
 	_edit_batch(edits, "删除图块及引用")
+	if _selected_state != null and _selected_state.id in ids:
+		_selected_state = null
+		_close_config_drawer(false)
+	elif _selected_transition != null and not definition.transitions.has(_selected_transition):
+		_clear_transition_selection()
+		_close_config_drawer(false)
 
 
 func _add_event() -> void:
@@ -2128,7 +2639,7 @@ func _delete_item() -> void:
 	else: return
 	_selected_item = null
 	timeline.clear_selection()
-	_inspect(_clip)
+	_close_config_drawer(true)
 
 
 func _delete_track() -> void:
@@ -2152,7 +2663,7 @@ func _delete_track() -> void:
 	_selected_track = null
 	_selected_item = null
 	timeline.clear_selection()
-	_inspect(_clip)
+	_close_config_drawer(true)
 
 
 func validate_document() -> PackedStringArray:
@@ -2299,6 +2810,27 @@ func _set_action_preview() -> void:
 	if is_instance_valid(_action_page.animation_picker): _action_page.animation_picker.visible = space == null
 
 
+func _blend_tab_title() -> String:
+	var doc_label := document_file().get_file() if not document_file().is_empty() else "未保存对象配置" if entity_profile != null else "未保存 FSM"
+	var state_label := _state_title(_blend_state) if _blend_state != null else "混合状态"
+	return "2D 动画混合 · %s · %s" % [state_label, doc_label]
+
+
+func _ensure_blend_page() -> void:
+	if is_instance_valid(_blend_page): return
+	_blend_page = BlendEditor.new()
+	_blend_page.name = "BlendSpaceEditor"
+	_blend_page.timeline_requested.connect(func() -> void:
+		if _blend_state == null: return
+		_select_state(_blend_state)
+		_selected_state = _blend_state
+		_open_action_timeline())
+	_blend_page.save_requested.connect(save_document)
+	_blend_page.undo_requested.connect(_undo_blend)
+	_blend_page.hide()
+	add_child(_blend_page)
+
+
 func _open_blend_space(state: State) -> void:
 	if state.blend_space == null:
 		_edit_properties(state, {"blend_space": BlendSpace.new()}, "创建二维动画混合空间")
@@ -2309,6 +2841,38 @@ func _open_blend_space(state: State) -> void:
 		action.looping = true
 		_edit_properties(state, {"action": action}, "创建混合状态动作")
 	_blend_state = state
+	_ensure_blend_page()
+	_blend_page.configure(state, entity_profile, edit_node_configuration)
+	_blend_page.show()
+	if _uses_dock_host():
+		_blend_tab_id = document_host.open_sub_editor_tab(
+			self,
+			"blend",
+			_blend_page,
+			_blend_tab_title(),
+			"blend_space",
+			Vector2i(840, 800),
+			Vector2i(720, 560),
+			{
+				"tooltip": _blend_tab_title(),
+				"on_activated": func() -> void:
+					if is_instance_valid(_blend_page) and _blend_page.has_method("resume_preview"):
+						_blend_page.resume_preview(),
+				"on_deactivated": func() -> void:
+					if is_instance_valid(_blend_page) and _blend_page.has_method("suspend_preview"):
+						_blend_page.suspend_preview(true),
+				"on_before_reparent": func() -> void:
+					if is_instance_valid(_blend_page) and _blend_page.has_method("prepare_for_reparent"):
+						_blend_page.prepare_for_reparent(),
+				"on_after_reparent": func() -> void:
+					if is_instance_valid(_blend_page) and _blend_page.has_method("after_reparent"):
+						_blend_page.after_reparent(),
+				"on_closed": _on_blend_tab_closed,
+				"on_shortcut": _handle_blend_shortcut,
+			}
+		)
+		_update_blend_title()
+		return
 	if not is_instance_valid(_blend_window):
 		_blend_window = TimelineWindow.new()
 		_blend_window.name = "BlendSpaceWindow"
@@ -2316,31 +2880,66 @@ func _open_blend_space(state: State) -> void:
 		_blend_window.close_requested.connect(_close_blend_window)
 		_blend_window.window_input.connect(_on_blend_window_input)
 		add_child(_blend_window)
-		_blend_page = BlendEditor.new()
-		_blend_page.name = "BlendSpaceEditor"
-		_blend_page.timeline_requested.connect(func() -> void:
-			_select_state(_blend_state)
-			_selected_state = _blend_state
-			_open_action_timeline())
-		_blend_page.save_requested.connect(save_document)
-		_blend_page.undo_requested.connect(_undo_blend)
 		_blend_window.set_content(_blend_page)
 		_blend_window.focus_exited.connect(func() -> void: _blend_page.preview.release_camera())
-	_blend_page.configure(state, entity_profile, edit_node_configuration)
-	_blend_page.show()
 	_update_blend_title()
 	_blend_window.show_workspace()
 
 
-func _update_blend_title() -> void:
-	if is_instance_valid(_blend_window) and _blend_state != null:
-		_blend_window.set_caption("%s2D 动画混合 · %s · %s" % ["* " if dirty else "", _state_title(_blend_state), document_file().get_file()])
-
-
-func _close_blend_window() -> void:
+func _on_blend_tab_closed() -> void:
+	_blend_tab_id = ""
+	_blend_state = null
 	if is_instance_valid(_blend_page):
 		_blend_page.suspend()
 		_blend_page.hide()
+		if _blend_page.get_parent() != self:
+			if _blend_page.get_parent() != null:
+				_blend_page.reparent(self, false)
+			else:
+				add_child(_blend_page)
+
+
+func _handle_blend_shortcut(event: InputEventKey) -> bool:
+	if event.keycode == KEY_S:
+		if is_instance_valid(_blend_page) and _blend_page.has_method("commit_pending_edits"):
+			_blend_page.commit_pending_edits()
+		if event.shift_pressed and is_instance_valid(document_host) and document_host.has_method("save_all"):
+			document_host.save_all()
+			return true
+		save_document()
+		return true
+	if event.keycode in [KEY_Z, KEY_Y]:
+		_undo_blend(event.keycode == KEY_Y or event.shift_pressed)
+		return true
+	if event.shift_pressed and event.keycode == KEY_K:
+		validate_document()
+		return true
+	return false
+
+
+func _update_blend_title() -> void:
+	if _blend_state == null: return
+	var clean_title := _blend_tab_title()
+	if _uses_dock_host() and not _blend_tab_id.is_empty():
+		document_host.update_sub_editor_tab(_blend_tab_id, clean_title, dirty, clean_title)
+		return
+	if is_instance_valid(_blend_window):
+		_blend_window.set_caption(("* " if dirty else "") + clean_title)
+
+
+func _close_blend_window() -> void:
+	if _uses_dock_host() and not _blend_tab_id.is_empty():
+		var tid := _blend_tab_id
+		_blend_tab_id = ""
+		document_host.close_sub_editor_tab(tid, true)
+	if is_instance_valid(_blend_page):
+		_blend_page.suspend()
+		_blend_page.hide()
+		if _uses_dock_host() and _blend_page.get_parent() != self:
+			if _blend_page.get_parent() != null:
+				_blend_page.reparent(self, false)
+			else:
+				add_child(_blend_page)
 	if is_instance_valid(_blend_window): _blend_window.hide()
 	_blend_state = null
 
@@ -2366,7 +2965,24 @@ func _undo_blend(redo: bool) -> void:
 		elif history.has_undo(): history.undo()
 
 
+func _condition_tab_title() -> String:
+	var doc_label := document_file().get_file() if not document_file().is_empty() else "未保存对象配置" if entity_profile != null else "未保存 FSM"
+	if _condition_edge != null and definition != null and definition.transitions.has(_condition_edge):
+		var route_label := "%s → %s" % [_state_caption(_condition_edge.source), _state_caption(_condition_edge.target)]
+		return "跳转条件 · %s · %s" % [route_label, doc_label]
+	return "跳转条件 · %s" % doc_label
+
+
 func ensure_condition_window() -> void:
+	if not is_instance_valid(_condition_panel):
+		_condition_panel = ConditionPanel.new()
+		_condition_panel.name = "TransitionConditionPanel"
+		_condition_definition = definition
+		_condition_panel.setup(_condition_panel_context())
+		_condition_panel.hide()
+		add_child(_condition_panel)
+	if _uses_dock_host():
+		return
 	var previous_rect := Rect2i()
 	if is_instance_valid(_condition_window) and _condition_window.get_script() != TimelineWindow:
 		previous_rect = Rect2i(_condition_window.position, _condition_window.size)
@@ -2390,11 +3006,6 @@ func ensure_condition_window() -> void:
 			_condition_window.initial_position = Window.WINDOW_INITIAL_POSITION_ABSOLUTE
 			_condition_window.position = previous_rect.position
 			_condition_window.size = previous_rect.size
-	if not is_instance_valid(_condition_panel):
-		_condition_panel = ConditionPanel.new()
-		_condition_panel.name = "TransitionConditionPanel"
-		_condition_definition = definition
-		_condition_panel.setup(_condition_panel_context())
 	_condition_window.set_content(_condition_panel)
 	_condition_window.set_pinned(_condition_window_pinned)
 
@@ -2470,8 +3081,60 @@ func open_condition_window(edge: Resource = null) -> void:
 	else:
 		_condition_panel.refresh(true)
 	_condition_panel.show()
+	if _uses_dock_host():
+		_condition_tab_id = document_host.open_sub_editor_tab(
+			self,
+			"condition",
+			_condition_panel,
+			_condition_tab_title(),
+			"transition_conditions",
+			Vector2i(640, 580),
+			Vector2i(480, 380),
+			{
+				"tooltip": _condition_tab_title(),
+				"on_before_reparent": func() -> void:
+					if is_instance_valid(_condition_panel) and _condition_panel.has_method("prepare_for_reparent"):
+						_condition_panel.prepare_for_reparent(),
+				"on_after_reparent": func() -> void:
+					if is_instance_valid(_condition_panel) and _condition_panel.has_method("after_reparent"):
+						_condition_panel.after_reparent(),
+				"on_closed": _on_condition_tab_closed,
+				"on_shortcut": _handle_condition_shortcut,
+			}
+		)
+		_update_condition_window_title()
+		return
 	_update_condition_window_title()
 	_condition_window.show_workspace()
+
+
+func _on_condition_tab_closed() -> void:
+	commit_condition_edits()
+	_condition_tab_id = ""
+	if is_instance_valid(_condition_panel):
+		_condition_panel.hide()
+		if _condition_panel.get_parent() != self:
+			if _condition_panel.get_parent() != null:
+				_condition_panel.reparent(self, false)
+			else:
+				add_child(_condition_panel)
+
+
+func _handle_condition_shortcut(event: InputEventKey) -> bool:
+	if event.keycode == KEY_S:
+		commit_condition_edits()
+		if event.shift_pressed and is_instance_valid(document_host) and document_host.has_method("save_all"):
+			document_host.save_all()
+			return true
+		save_document()
+		return true
+	if event.shift_pressed and event.keycode == KEY_K:
+		validate_document()
+		return true
+	if event.keycode in [KEY_Z, KEY_Y]:
+		_undo_condition(event.keycode == KEY_Y or event.shift_pressed)
+		return true
+	return false
 
 
 func commit_condition_edits() -> void:
@@ -2481,21 +3144,48 @@ func commit_condition_edits() -> void:
 
 func set_condition_window_always_on_top(enabled: bool) -> void:
 	_condition_window_pinned = enabled
+	if _uses_dock_host():
+		if not _condition_tab_id.is_empty():
+			var win: Window = document_host.get_sub_editor_window(_condition_tab_id)
+			if is_instance_valid(win) and win.has_method("set_pinned"):
+				win.set_pinned(enabled)
+		return
 	if is_instance_valid(_condition_window):
 		_condition_window.set_pinned(enabled)
 
 
 func hide_condition_window() -> void:
 	commit_condition_edits()
+	if _uses_dock_host() and not _condition_tab_id.is_empty():
+		var tid := _condition_tab_id
+		_condition_tab_id = ""
+		document_host.close_sub_editor_tab(tid, true)
+		if is_instance_valid(_condition_panel):
+			_condition_panel.hide()
+			if _condition_panel.get_parent() != self:
+				if _condition_panel.get_parent() != null:
+					_condition_panel.reparent(self, false)
+				else:
+					add_child(_condition_panel)
+		return
 	if is_instance_valid(_condition_window):
 		_condition_window.hide()
 
 
 func close_condition_window() -> void:
 	commit_condition_edits()
+	if _uses_dock_host() and not _condition_tab_id.is_empty():
+		var tid := _condition_tab_id
+		_condition_tab_id = ""
+		document_host.close_sub_editor_tab(tid, true)
 	if is_instance_valid(_condition_panel):
 		_condition_panel.set_transition(null)
 		_condition_panel.hide()
+		if _uses_dock_host() and _condition_panel.get_parent() != self:
+			if _condition_panel.get_parent() != null:
+				_condition_panel.reparent(self, false)
+			else:
+				add_child(_condition_panel)
 	if is_instance_valid(_condition_window):
 		_condition_window.hide()
 	_condition_edge = null
@@ -2503,6 +3193,8 @@ func close_condition_window() -> void:
 
 
 func has_condition_window() -> bool:
+	if _uses_dock_host():
+		return not _condition_tab_id.is_empty() and document_host.is_sub_editor_open(_condition_tab_id)
 	return is_instance_valid(_condition_window)
 
 
@@ -2521,13 +3213,12 @@ func refresh_condition_window(force: bool = false) -> void:
 
 
 func _update_condition_window_title() -> void:
+	var clean_title := _condition_tab_title()
+	if _uses_dock_host() and not _condition_tab_id.is_empty():
+		document_host.update_sub_editor_tab(_condition_tab_id, clean_title, dirty, clean_title)
+		return
 	if not is_instance_valid(_condition_window): return
-	var doc_label := document_file().get_file() if not document_file().is_empty() else "未保存对象配置" if entity_profile != null else "未保存 FSM"
-	if _condition_edge != null and definition != null and definition.transitions.has(_condition_edge):
-		var route_label := "%s → %s" % [_state_caption(_condition_edge.source), _state_caption(_condition_edge.target)]
-		_condition_window.set_caption("%s跳转条件 · %s · %s" % ["* " if dirty else "", route_label, doc_label])
-	else:
-		_condition_window.set_caption("%s跳转条件 · %s" % ["* " if dirty else "", doc_label])
+	_condition_window.set_caption(("* " if dirty else "") + clean_title)
 
 
 func _on_condition_window_input(event: InputEvent) -> void:
@@ -2564,12 +3255,12 @@ func _undo_condition(redo: bool) -> void:
 func _build_runtime_debug_bar(parent: VBoxContainer) -> void:
 	_debug_bar = PanelContainer.new()
 	_debug_bar.name = "FsmRuntimeDebugBar"
-	_debug_bar.add_theme_stylebox_override("panel", WorkspaceTheme.surface(Color("161d26"), Color("2c4743"), 6, Vector2(10, 6)))
+	_debug_bar.add_theme_stylebox_override("panel", WorkspaceTheme.toolbar_strip_surface(WorkspaceTheme.SURFACE.lerp(WorkspaceTheme.SUCCESS, 0.06), Color(WorkspaceTheme.SUCCESS.r, WorkspaceTheme.SUCCESS.g, WorkspaceTheme.SUCCESS.b, 0.35), Vector2(12, 7)))
 	_debug_bar.hide()
 	parent.add_child(_debug_bar)
 
 	var vbox := VBoxContainer.new()
-	vbox.add_theme_constant_override("separation", 5)
+	vbox.add_theme_constant_override("separation", 6)
 	_debug_bar.add_child(vbox)
 
 	var top_row := HBoxContainer.new()
@@ -2578,7 +3269,7 @@ func _build_runtime_debug_bar(parent: VBoxContainer) -> void:
 
 	var badge := Label.new()
 	badge.text = "● 运行调试"
-	badge.add_theme_color_override("font_color", Color("3ef0a8"))
+	badge.add_theme_color_override("font_color", WorkspaceTheme.SUCCESS)
 	badge.add_theme_font_size_override("font_size", 12)
 	top_row.add_child(badge)
 
@@ -2601,32 +3292,27 @@ func _build_runtime_debug_bar(parent: VBoxContainer) -> void:
 	_debug_state_label.clip_text = true
 	_debug_state_label.text_overrun_behavior = TextServer.OVERRUN_TRIM_ELLIPSIS
 	_debug_state_label.add_theme_font_size_override("font_size", 12)
+	_debug_state_label.add_theme_color_override("font_color", WorkspaceTheme.TEXT)
 	top_row.add_child(_debug_state_label)
 
 	_debug_progress = ProgressBar.new()
-	_debug_progress.custom_minimum_size = Vector2(120, 16)
+	_debug_progress.custom_minimum_size = Vector2(124, 14)
 	_debug_progress.size_flags_vertical = Control.SIZE_SHRINK_CENTER
 	_debug_progress.max_value = 100.0
 	_debug_progress.show_percentage = false
-	var bar_bg := StyleBoxFlat.new()
-	bar_bg.bg_color = Color("0f141c")
-	bar_bg.border_color = Color("2e4444")
-	bar_bg.set_border_width_all(1)
-	bar_bg.set_corner_radius_all(4)
-	_debug_progress.add_theme_stylebox_override("background", bar_bg)
-	var bar_fill := StyleBoxFlat.new()
-	bar_fill.bg_color = Color("3ef0a8")
-	bar_fill.set_corner_radius_all(3)
-	_debug_progress.add_theme_stylebox_override("fill", bar_fill)
+	_debug_progress.add_theme_stylebox_override("background", WorkspaceTheme.surface(WorkspaceTheme.BG_DEEP, Color(WorkspaceTheme.SUCCESS.r, WorkspaceTheme.SUCCESS.g, WorkspaceTheme.SUCCESS.b, 0.30), WorkspaceTheme.RADIUS_MD, Vector2.ZERO))
+	_debug_progress.add_theme_stylebox_override("fill", WorkspaceTheme.surface(WorkspaceTheme.SUCCESS, Color.TRANSPARENT, WorkspaceTheme.RADIUS_MD, Vector2.ZERO))
 	top_row.add_child(_debug_progress)
 
 	_debug_transition_label = Label.new()
-	_debug_transition_label.add_theme_color_override("font_color", Color("8ce8c4"))
+	_debug_transition_label.add_theme_color_override("font_color", WorkspaceTheme.SUCCESS.lightened(0.28))
 	_debug_transition_label.add_theme_font_size_override("font_size", 12)
 	top_row.add_child(_debug_transition_label)
 
 	var monitor_btn := Button.new()
 	monitor_btn.text = "实体监控"
+	monitor_btn.theme_type_variation = &"ToolbarButton"
+	monitor_btn.focus_mode = Control.FOCUS_NONE
 	monitor_btn.tooltip_text = "打开独立实体监控窗口（属性、Tag、Buff、FSM 历史）"
 	monitor_btn.pressed.connect(func() -> void: entity_monitor_requested.emit(_debug_selected_actor))
 	top_row.add_child(monitor_btn)
@@ -2731,6 +3417,7 @@ func _refresh_runtime_debug_overlay() -> void:
 	if actor.is_empty() or _editing_standalone:
 		if is_instance_valid(_debug_bar): _debug_bar.hide()
 		if is_instance_valid(_history_hud): _history_hud.hide()
+		if is_instance_valid(config_drawer): config_drawer.set_bottom_margin(ConfigDrawer.DEFAULT_BOTTOM_MARGIN)
 		graph.clear_runtime_debug()
 		return
 	if is_instance_valid(_debug_bar): _debug_bar.show()
@@ -2828,10 +3515,10 @@ func _rebuild_action_history_chips(recent: Array) -> void:
 		chip.text = "%s (%.2fs)" % [state_name, dur]
 		chip.add_theme_font_size_override("font_size", 11)
 		var is_latest := i == recent.size() - 1
-		var chip_bg := Color("243642") if is_latest else Color("1d2530")
-		var chip_border := Color("4ca696") if is_latest else Color("334154")
-		chip.add_theme_stylebox_override("normal", WorkspaceTheme.surface(chip_bg, chip_border, 4, Vector2(7, 2)))
-		chip.add_theme_stylebox_override("hover", WorkspaceTheme.surface(Color("2b3e4f"), Color("5cd4b8"), 4, Vector2(7, 2)))
+		var chip_bg := WorkspaceTheme.SURFACE.lerp(WorkspaceTheme.SUCCESS, 0.14) if is_latest else WorkspaceTheme.SURFACE
+		var chip_border := Color(WorkspaceTheme.SUCCESS.r, WorkspaceTheme.SUCCESS.g, WorkspaceTheme.SUCCESS.b, 0.58) if is_latest else WorkspaceTheme.LINE
+		chip.add_theme_stylebox_override("normal", WorkspaceTheme.surface(chip_bg, chip_border, WorkspaceTheme.RADIUS_SM, Vector2(8, 2)))
+		chip.add_theme_stylebox_override("hover", WorkspaceTheme.surface(WorkspaceTheme.SURFACE_HOVER, WorkspaceTheme.SUCCESS, WorkspaceTheme.RADIUS_SM, Vector2(8, 2)))
 		var tip_lines := PackedStringArray([
 			"历史 #%d · %s" % [i + 1, state_name],
 			"动作：%s · 持续 %.2fs" % [action_name if not action_name.is_empty() else "无动作", dur],
@@ -2870,11 +3557,11 @@ func _ensure_history_hud() -> void:
 	_history_hud.offset_top = -22.0
 	_history_hud.offset_bottom = -22.0
 	_history_hud.custom_minimum_size = Vector2(320, 0)
-	_history_hud.add_theme_stylebox_override("panel", WorkspaceTheme.surface(Color(0.08, 0.11, 0.15, 0.90), Color("2d4746"), 8, Vector2(9, 7)))
+	_history_hud.add_theme_stylebox_override("panel", WorkspaceTheme.elevated_popup_surface(Color(WorkspaceTheme.SURFACE.r, WorkspaceTheme.SURFACE.g, WorkspaceTheme.SURFACE.b, 0.94), Color(WorkspaceTheme.SUCCESS.r, WorkspaceTheme.SUCCESS.g, WorkspaceTheme.SUCCESS.b, 0.36), WorkspaceTheme.RADIUS_MD, Vector2(10, 8)))
 	_history_hud.hide()
 
 	var box := VBoxContainer.new()
-	box.add_theme_constant_override("separation", 4)
+	box.add_theme_constant_override("separation", 5)
 	_history_hud.add_child(box)
 
 	var header := HBoxContainer.new()
@@ -2884,7 +3571,7 @@ func _ensure_history_hud() -> void:
 	var title_lbl := Label.new()
 	title_lbl.text = "● 状态跳转历史"
 	title_lbl.add_theme_font_size_override("font_size", 11)
-	title_lbl.add_theme_color_override("font_color", Color("8ce8c4"))
+	title_lbl.add_theme_color_override("font_color", WorkspaceTheme.SUCCESS.lightened(0.28))
 	header.add_child(title_lbl)
 
 	_history_hud_count = Label.new()
@@ -2897,8 +3584,10 @@ func _ensure_history_hud() -> void:
 	_history_hud_toggle.focus_mode = Control.FOCUS_NONE
 	_history_hud_toggle.text = "收起"
 	_history_hud_toggle.add_theme_font_size_override("font_size", 10)
-	_history_hud_toggle.add_theme_stylebox_override("normal", WorkspaceTheme.surface(Color("19222c"), Color("314254"), 4, Vector2(6, 1)))
-	_history_hud_toggle.add_theme_stylebox_override("hover", WorkspaceTheme.surface(Color("22303e"), Color("4a6580"), 4, Vector2(6, 1)))
+	_history_hud_toggle.add_theme_color_override("font_color", WorkspaceTheme.TEXT_SECONDARY)
+	_history_hud_toggle.add_theme_color_override("font_hover_color", WorkspaceTheme.TEXT)
+	_history_hud_toggle.add_theme_stylebox_override("normal", WorkspaceTheme.surface(WorkspaceTheme.SURFACE, WorkspaceTheme.BORDER_SUBTLE, WorkspaceTheme.RADIUS_SM, Vector2(6, 2)))
+	_history_hud_toggle.add_theme_stylebox_override("hover", WorkspaceTheme.surface(WorkspaceTheme.SURFACE_ELEVATED, WorkspaceTheme.BORDER_STRONG, WorkspaceTheme.RADIUS_SM, Vector2(6, 2)))
 	_history_hud_toggle.pressed.connect(_toggle_history_hud)
 	header.add_child(_history_hud_toggle)
 
@@ -2929,6 +3618,8 @@ func _fit_history_hud() -> void:
 	_history_hud.offset_right = 14.0 + w
 	_history_hud.offset_bottom = -22.0
 	_history_hud.offset_top = -22.0 - min_sz.y
+	if is_instance_valid(config_drawer):
+		config_drawer.set_bottom_margin(maxf(ConfigDrawer.DEFAULT_BOTTOM_MARGIN, min_sz.y + 34.0) if _history_hud.visible else ConfigDrawer.DEFAULT_BOTTOM_MARGIN)
 
 
 func _update_history_hud(fsm_state: Dictionary, recent: Array) -> void:
@@ -2954,7 +3645,7 @@ func _update_history_hud(fsm_state: Dictionary, recent: Array) -> void:
 	if not cur_name.is_empty():
 		var cur_line := ("▶ %s ← %s · %s" % [cur_name, cur_from, cur_cond]) if not cur_from.is_empty() else ("▶ %s · %s" % [cur_name, cur_cond])
 		var cur_tip := "当前状态：%s\n%s\n点击定位到该状态" % [cur_name, ("进入跳转：%s → %s\n满足条件：%s" % [cur_from, cur_name, cur_cond]) if not cur_from.is_empty() else ("进入来源：%s" % cur_cond)]
-		_add_history_hud_row(StringName(cur_id), cur_line, cur_tip, Color("3ef0a8"), Color(0.14, 0.24, 0.22, 0.78))
+		_add_history_hud_row(StringName(cur_id), cur_line, cur_tip, WorkspaceTheme.SUCCESS, Color(WorkspaceTheme.SURFACE_ELEVATED.lerp(WorkspaceTheme.SUCCESS, 0.18), 0.85))
 	for i in range(recent.size() - 1, -1, -1):
 		var entry: Dictionary = recent[i]
 		if not entry is Dictionary: continue
@@ -2978,8 +3669,8 @@ func _update_history_hud(fsm_state: Dictionary, recent: Array) -> void:
 			tip += "\n离开跳转：%s → %s\n离开满足条件：%s" % [st_name, exit_to, exit_cond]
 		tip += "\n点击定位到该状态"
 		var fade := clampf(1.0 - float(idx - 1) * 0.08, 0.52, 0.95)
-		var fg := Color(0.84, 0.90, 0.96, fade)
-		_add_history_hud_row(st_id, line, tip, fg, Color(0.11, 0.15, 0.20, 0.55))
+		var fg := Color(WorkspaceTheme.TEXT.r, WorkspaceTheme.TEXT.g, WorkspaceTheme.TEXT.b, fade)
+		_add_history_hud_row(st_id, line, tip, fg, Color(WorkspaceTheme.SURFACE.r, WorkspaceTheme.SURFACE.g, WorkspaceTheme.SURFACE.b, 0.60))
 	_history_hud_rows.visible = not _history_hud_collapsed
 	_fit_history_hud.call_deferred()
 
@@ -2995,9 +3686,9 @@ func _add_history_hud_row(state_id: StringName, text: String, tooltip: String, f
 	btn.tooltip_text = tooltip
 	btn.add_theme_font_size_override("font_size", 11)
 	btn.add_theme_color_override("font_color", font_color)
-	btn.add_theme_color_override("font_hover_color", Color("ffffff"))
-	btn.add_theme_stylebox_override("normal", WorkspaceTheme.surface(bg_color, Color.TRANSPARENT, 4, Vector2(7, 2)))
-	btn.add_theme_stylebox_override("hover", WorkspaceTheme.surface(Color(0.20, 0.29, 0.36, 0.90), Color("4ca696"), 4, Vector2(7, 2)))
+	btn.add_theme_color_override("font_hover_color", WorkspaceTheme.TEXT)
+	btn.add_theme_stylebox_override("normal", WorkspaceTheme.surface(bg_color, Color.TRANSPARENT, WorkspaceTheme.RADIUS_SM, Vector2(7, 2)))
+	btn.add_theme_stylebox_override("hover", WorkspaceTheme.surface(WorkspaceTheme.SURFACE_HOVER, Color(WorkspaceTheme.SUCCESS.r, WorkspaceTheme.SUCCESS.g, WorkspaceTheme.SUCCESS.b, 0.65), WorkspaceTheme.RADIUS_SM, Vector2(7, 2)))
 	btn.pressed.connect(func() -> void:
 		var node_name := _node_name(state_id)
 		if not node_name.is_empty() and is_instance_valid(graph):

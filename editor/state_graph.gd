@@ -6,6 +6,7 @@ extends GraphEdit
 
 const Router = preload("res://addons/projectx_fsm/editor/state_graph_router.gd")
 const CardFormatter = preload("res://addons/projectx_fsm/editor/transition_card_formatter.gd")
+const WorkspaceTheme = preload("res://addons/projectx_fsm/editor/timeline_theme.gd")
 
 const GRAPH_REVISION: int = 3
 const CONNECTION_PICK_DISTANCE: float = 8.5
@@ -15,21 +16,21 @@ const ANCHOR_OUTWARD: float = 12.0
 const CARD_FADE_MIN_ZOOM: float = 0.40
 const CARD_FADE_FULL_ZOOM: float = 0.55
 const CATEGORY_WIRE_COLORS := {
-	"state": Color("74aee8"),
-	"blend": Color("62cbd1"),
-	"alias": Color("b69cf0"),
-	"conduit": Color("5ad1a4"),
+	"state": WorkspaceTheme.FSM_STATE,
+	"blend": WorkspaceTheme.FSM_BLEND,
+	"alias": WorkspaceTheme.FSM_ALIAS,
+	"conduit": WorkspaceTheme.FSM_CONDUIT,
 }
-const PAUSED_WIRE_COLOR := Color("737f90")
-const HOVER_WIRE_COLOR := Color("daf0ff")
-const SELECTED_WIRE_COLOR := Color("ffd17e")
-const INVALID_PREVIEW_COLOR := Color("eb8680")
-const WIRE_CASING_COLOR := Color(0.06, 0.08, 0.11, 0.76)
-const DEBUG_ACTIVE_COLOR := Color("3ef0a8")
-const DEBUG_ACTIVE_GLOW := Color(0.24, 0.94, 0.66, 0.28)
-const DEBUG_PAUSED_COLOR := Color("f5c469")
-const DEBUG_TRIGGERED_COLOR := Color("ffd166")
-const DEBUG_TRIGGERED_GLOW := Color(1.0, 0.82, 0.40, 0.34)
+const PAUSED_WIRE_COLOR := WorkspaceTheme.MUTED
+const HOVER_WIRE_COLOR := WorkspaceTheme.WIRE_HOVER
+const SELECTED_WIRE_COLOR := WorkspaceTheme.ACCENT
+const INVALID_PREVIEW_COLOR := WorkspaceTheme.DANGER
+const WIRE_CASING_COLOR := WorkspaceTheme.CASING
+const DEBUG_ACTIVE_COLOR := WorkspaceTheme.SUCCESS
+const DEBUG_ACTIVE_GLOW := WorkspaceTheme.SUCCESS_SOFT
+const DEBUG_PAUSED_COLOR := WorkspaceTheme.WARNING
+const DEBUG_TRIGGERED_COLOR := WorkspaceTheme.SUCCESS
+const DEBUG_TRIGGERED_GLOW := WorkspaceTheme.SUCCESS_SOFT
 
 class GraphCanvasLayer extends Control:
 	var draw_callback: Callable
@@ -45,6 +46,8 @@ signal selected_connection_delete_requested
 signal connection_selection_cleared
 signal pending_connection_canceled
 signal state_open_requested(node_name: StringName)
+signal state_clicked(node_name: StringName)
+signal empty_clicked
 signal context_requested(node_name: StringName, position: Vector2)
 
 var _wire_layer: GraphCanvasLayer
@@ -55,6 +58,7 @@ var _transition_entries: Array[Dictionary] = []
 var _routes_canvas: Array[Dictionary] = []
 var _selected_connection: Dictionary = {}
 var _hovered_route_index: int = -1
+var _hover_fade: float = 0.0
 var _hovered_node: StringName = &""
 var _hovered_anchor: Dictionary = {}
 var _dragging_connection: bool = false
@@ -64,6 +68,8 @@ var _drag_preferred_side: int = -1
 var _drag_target_node: StringName = &""
 var _pointer_pos: Vector2 = Vector2.ZERO
 var _consume_left_release: bool = false
+var _reclick_candidate_node: StringName = &""
+var _reclick_press_pos: Vector2 = Vector2.ZERO
 var _layout_signature: int = 0
 var _routes_dirty: bool = true
 var _legacy_upgraded: bool = false
@@ -72,6 +78,7 @@ var _runtime_debug: Dictionary = {}
 var _debug_anim_time: float = 0.0
 var _debug_snapshot_local_msec: int = 0
 var _hud_controls: Array[Control] = []
+var _overlay_exclusions: Array[Control] = []
 
 
 func _init() -> void:
@@ -123,17 +130,8 @@ func ensure_layers() -> void:
 		_hover_hint.name = "TransitionHoverHint"
 		_hover_hint.mouse_filter = Control.MOUSE_FILTER_IGNORE
 		_hover_hint.add_theme_font_size_override("font_size", 12)
-		_hover_hint.add_theme_color_override("font_color", Color("e9eff7"))
-		var pill := StyleBoxFlat.new()
-		pill.bg_color = Color(0.09, 0.12, 0.16, 0.94)
-		pill.border_color = Color("52657c")
-		pill.set_border_width_all(1)
-		pill.set_corner_radius_all(6)
-		pill.content_margin_left = 8
-		pill.content_margin_right = 8
-		pill.content_margin_top = 4
-		pill.content_margin_bottom = 4
-		_hover_hint.add_theme_stylebox_override("normal", pill)
+		_hover_hint.add_theme_color_override("font_color", WorkspaceTheme.TEXT)
+		_hover_hint.add_theme_stylebox_override("normal", WorkspaceTheme.elevated_popup_surface(WorkspaceTheme.SURFACE_ELEVATED, WorkspaceTheme.BORDER_STRONG, WorkspaceTheme.RADIUS_SM, Vector2(9, 5)))
 		_hover_hint.hide()
 		_overlay_layer.add_child(_hover_hint)
 	_sync_layer_order()
@@ -303,6 +301,28 @@ func register_hud_control(control: Control) -> void:
 		_hud_controls.append(control)
 
 
+func register_overlay_exclusion(control: Control) -> void:
+	if not is_instance_valid(control):
+		return
+	if not _overlay_exclusions is Array:
+		_overlay_exclusions = []
+	if not _overlay_exclusions.has(control):
+		_overlay_exclusions.append(control)
+
+
+func unregister_overlay_exclusion(control: Control) -> void:
+	if _overlay_exclusions is Array:
+		_overlay_exclusions.erase(control)
+
+
+func _has_visible_overlay_exclusion() -> bool:
+	if _overlay_exclusions is Array:
+		for ctrl in _overlay_exclusions:
+			if is_instance_valid(ctrl) and ctrl.is_visible_in_tree():
+				return true
+	return false
+
+
 func _process(delta: float) -> void:
 	if not is_visible_in_tree():
 		return
@@ -315,6 +335,9 @@ func _process(delta: float) -> void:
 		_routes_dirty = false
 		_rebuild_routes()
 		_update_hover_feedback()
+		needs_redraw = true
+	if _hovered_route_index >= 0 and _hover_fade < 1.0:
+		_hover_fade = minf(1.0, _hover_fade + delta / 0.12)
 		needs_redraw = true
 	if _runtime_debug is Dictionary and bool(_runtime_debug.get("active", false)):
 		if not bool(_runtime_debug.get("paused", false)):
@@ -356,6 +379,7 @@ func _on_mouse_exited() -> void:
 	_hovered_node = &""
 	_hovered_anchor.clear()
 	_hovered_route_index = -1
+	_hover_fade = 0.0
 	mouse_default_cursor_shape = Control.CURSOR_ARROW
 	if is_instance_valid(_hover_hint):
 		_hover_hint.hide()
@@ -462,6 +486,7 @@ func _route_debug_triggered_weight(route: Dictionary) -> float:
 
 
 func _draw_wires(canvas: Control) -> void:
+	canvas.draw_texture_rect(WorkspaceTheme.vignette_texture(), Rect2(Vector2.ZERO, canvas.size), false)
 	var debug_active := _runtime_debug is Dictionary and bool(_runtime_debug.get("active", false))
 	var outgoing_map: Dictionary = _runtime_debug.get("outgoing_transitions", {}) if debug_active else {}
 	# Pass 1: unselected & unhovered curve strokes
@@ -473,11 +498,14 @@ func _draw_wires(canvas: Control) -> void:
 			continue
 		var paused: bool = bool(route.get("paused", false))
 		var category: String = String(route.get("category", "state"))
-		var base_color: Color = PAUSED_WIRE_COLOR if paused else CATEGORY_WIRE_COLORS.get(category, CATEGORY_WIRE_COLORS.state)
+		var base_color: Color = PAUSED_WIRE_COLOR if paused else WorkspaceTheme.WIRE
+		var head_color: Color = PAUSED_WIRE_COLOR if paused else CATEGORY_WIRE_COLORS.get(category, CATEGORY_WIRE_COLORS.state)
 		if debug_active:
 			var is_outgoing := outgoing_map.has(String(_route_transition_id(route)))
-			base_color.a *= 0.85 if is_outgoing else 0.45
-		_draw_single_route(canvas, route, base_color, Color(0, 0, 0, 0), 2.1, paused)
+			var alpha_scale := 0.85 if is_outgoing else 0.45
+			base_color.a *= alpha_scale
+			head_color.a *= alpha_scale
+		_draw_single_route(canvas, route, base_color, head_color, Color(0, 0, 0, 0), 2.1, paused)
 
 	# Pass 2: unselected & unhovered condition cards (fade smoothly below 0.45x zoom)
 	var card_alpha := _unselected_card_alpha()
@@ -495,7 +523,7 @@ func _draw_wires(canvas: Control) -> void:
 			var category: String = String(route.get("category", "state"))
 			var accent: Color = PAUSED_WIRE_COLOR if paused else CATEGORY_WIRE_COLORS.get(category, CATEGORY_WIRE_COLORS.state)
 			var eff_alpha := card_alpha * (0.65 if debug_active else 1.0)
-			_draw_condition_card(canvas, font, route, accent, eff_alpha, false, false)
+			_draw_condition_card(canvas, font, route, accent, eff_alpha, false, false, false)
 
 
 func _draw_overlay(canvas: Control) -> void:
@@ -516,57 +544,73 @@ func _draw_overlay(canvas: Control) -> void:
 				continue
 			if trig_w > 0.02 and not avail:
 				var col := DEBUG_TRIGGERED_COLOR
-				col.a = lerpf(0.55, 1.0, trig_w)
+				col.a = trig_w
 				var glow := DEBUG_TRIGGERED_GLOW
 				glow.a *= trig_w
-				_draw_single_route(canvas, route, col, glow, 2.8, false)
+				var dash_off := fposmod(_debug_anim_time * 36.0, 14.0 * clampf(zoom, 0.58, 1.55))
+				_draw_single_route(canvas, route, col, col, glow, 2.5, true, dash_off)
 				if route.has("card"):
-					_draw_condition_card(canvas, font, route, col, card_alpha, false, false)
+					_draw_condition_card(canvas, font, route, col, card_alpha, false, false, true)
 			else:
-				var wire_col := DEBUG_ACTIVE_COLOR.lerp(DEBUG_TRIGGERED_COLOR, trig_w * 0.55)
-				var glow_col := DEBUG_ACTIVE_GLOW.lerp(DEBUG_TRIGGERED_GLOW, trig_w * 0.55)
-				_draw_single_route(canvas, route, wire_col, glow_col, 2.9, false)
-				_draw_route_flow_pulses(canvas, route, wire_col)
+				var wire_col := DEBUG_ACTIVE_COLOR
+				wire_col.a = 0.82
+				var glow_col := DEBUG_ACTIVE_GLOW
+				_draw_single_route(canvas, route, wire_col, wire_col, glow_col, 2.5, false)
+				_draw_route_flow_pulses(canvas, route, DEBUG_ACTIVE_COLOR)
 				if route.has("card"):
-					_draw_condition_card(canvas, font, route, wire_col, card_alpha, false, false)
+					_draw_condition_card(canvas, font, route, DEBUG_ACTIVE_COLOR, card_alpha, false, false, true)
 
 	# 1. Hovered wire + card lifted to top layer
 	for i in range(_routes_canvas.size()):
 		if i == _hovered_route_index and not _is_route_selected(_routes_canvas[i]):
 			var h_route: Dictionary = _routes_canvas[i]
-			_draw_single_route(canvas, h_route, HOVER_WIRE_COLOR, Color(0.45, 0.74, 1.0, 0.24), 2.7, false)
-			if _is_route_debug_available(h_route):
+			var h_cat: String = String(h_route.get("category", "state"))
+			var h_paused: bool = bool(h_route.get("paused", false))
+			var h_avail := _is_route_debug_available(h_route)
+			var h_wire := WorkspaceTheme.WIRE.lerp(HOVER_WIRE_COLOR, _hover_fade)
+			var h_head: Color = DEBUG_ACTIVE_COLOR if h_avail else (PAUSED_WIRE_COLOR if h_paused else CATEGORY_WIRE_COLORS.get(h_cat, CATEGORY_WIRE_COLORS.state))
+			var h_glow := Color(WorkspaceTheme.ACCENT.r, WorkspaceTheme.ACCENT.g, WorkspaceTheme.ACCENT.b, 0.20 * _hover_fade)
+			_draw_single_route(canvas, h_route, h_wire, h_head, h_glow, lerpf(2.1, 2.5, _hover_fade), false)
+			if h_avail:
 				_draw_route_flow_pulses(canvas, h_route, DEBUG_ACTIVE_COLOR)
 			if h_route.has("card"):
-				var h_cat: String = String(h_route.get("category", "state"))
-				var h_accent: Color = DEBUG_ACTIVE_COLOR if _is_route_debug_available(h_route) else CATEGORY_WIRE_COLORS.get(h_cat, CATEGORY_WIRE_COLORS.state)
-				_draw_condition_card(canvas, font, h_route, h_accent, 1.0, true, false)
+				_draw_condition_card(canvas, font, h_route, h_head, 1.0, true, false, h_avail)
 
 	# 2. Selected wire + card lifted to topmost layer
 	for i in range(_routes_canvas.size()):
 		if _is_route_selected(_routes_canvas[i]):
 			var s_route: Dictionary = _routes_canvas[i]
-			_draw_single_route(canvas, s_route, SELECTED_WIRE_COLOR, Color(1.0, 0.80, 0.42, 0.30), 3.0, false)
+			_draw_single_route(canvas, s_route, SELECTED_WIRE_COLOR, SELECTED_WIRE_COLOR, WorkspaceTheme.ACCENT_SOFT, 2.5, false)
 			if _is_route_debug_available(s_route):
 				_draw_route_flow_pulses(canvas, s_route, DEBUG_ACTIVE_COLOR)
 			if s_route.has("card"):
-				_draw_condition_card(canvas, font, s_route, SELECTED_WIRE_COLOR, 1.0, false, true)
+				_draw_condition_card(canvas, font, s_route, SELECTED_WIRE_COLOR, 1.0, false, true, false)
 
 	# 3. Target card highlight & live preview during connection drag / pending connection
 	if (_dragging_connection or _pending_connection) and not _drag_source_node.is_empty():
+		var in_scale := clampf(zoom, 0.7, 1.3)
+		var dim_style := StyleBoxFlat.new()
+		dim_style.bg_color = Color(WorkspaceTheme.BG.r, WorkspaceTheme.BG.g, WorkspaceTheme.BG.b, 0.55)
+		dim_style.set_corner_radius_all(roundi(float(WorkspaceTheme.NODE_RADIUS) * clampf(zoom, 0.65, 1.4)))
+		var ci := canvas.get_canvas_item()
+		for child in get_children():
+			if child is GraphNode and child.is_visible_in_tree() and child.name != _drag_source_node:
+				var c_rect := _node_canvas_rect(child)
+				if _node_accepts_incoming(child.name):
+					for in_side in Router.IN_SIDES:
+						var in_pt := Router.side_center(c_rect, in_side)
+						canvas.draw_circle(in_pt, 7.0 * in_scale, WorkspaceTheme.ACCENT_SOFT)
+						canvas.draw_circle(in_pt, 4.2 * in_scale, WorkspaceTheme.BG)
+						canvas.draw_arc(in_pt, 4.2 * in_scale, 0.0, TAU, 20, WorkspaceTheme.ACCENT, 1.8, true)
+				else:
+					dim_style.draw(ci, c_rect)
 		if not _drag_target_node.is_empty():
 			var target_gn := get_node_or_null(NodePath(String(_drag_target_node))) as GraphNode
 			if target_gn != null and target_gn.is_visible_in_tree():
 				var accepts := _node_accepts_incoming(_drag_target_node)
 				var highlight_col := SELECTED_WIRE_COLOR if accepts else INVALID_PREVIEW_COLOR
 				var t_rect := _node_canvas_rect(target_gn)
-				_draw_rounded_outline(canvas, t_rect.grow(3.0), 13.0 * clampf(zoom, 0.65, 1.4), highlight_col, 2.2)
-				if accepts:
-					var in_scale := clampf(zoom, 0.7, 1.3)
-					for in_side in Router.IN_SIDES:
-						var in_pt := Router.side_center(t_rect, in_side)
-						canvas.draw_circle(in_pt, 4.4 * in_scale, Color("1a222e"))
-						canvas.draw_arc(in_pt, 4.4 * in_scale, 0.0, TAU, 20, Color("67d4e6"), 1.7, true)
+				_draw_rounded_outline(canvas, t_rect.grow(3.0), float(WorkspaceTheme.NODE_RADIUS) * clampf(zoom, 0.65, 1.4) + 2.0, highlight_col, 2.2)
 		_draw_connection_preview(canvas)
 		return
 
@@ -580,12 +624,12 @@ func _draw_overlay(canvas: Control) -> void:
 				var center := Router.side_center(rect, side)
 				var is_active: bool = _hovered_anchor.get("node") == _hovered_node and int(_hovered_anchor.get("side", -1)) == side
 				if is_active:
-					canvas.draw_circle(center, 10.5 * ui_scale, Color(1.0, 0.82, 0.49, 0.28))
-					canvas.draw_circle(center, 6.2 * ui_scale, SELECTED_WIRE_COLOR)
-					canvas.draw_arc(center, 6.2 * ui_scale, 0.0, TAU, 24, Color("fff6e0"), 1.6, true)
+					canvas.draw_circle(center, 10.0 * ui_scale, WorkspaceTheme.ACCENT_SOFT)
+					canvas.draw_circle(center, 6.0 * ui_scale, WorkspaceTheme.ACCENT)
+					canvas.draw_arc(center, 6.0 * ui_scale, 0.0, TAU, 24, Color.WHITE, 1.6, true)
 				else:
-					canvas.draw_circle(center, 4.6 * ui_scale, Color("1a222e"))
-					canvas.draw_arc(center, 4.6 * ui_scale, 0.0, TAU, 20, Color(0.93, 0.71, 0.40, 0.88), 1.7, true)
+					canvas.draw_circle(center, 4.6 * ui_scale, WorkspaceTheme.BG)
+					canvas.draw_arc(center, 4.6 * ui_scale, 0.0, TAU, 20, WorkspaceTheme.ACCENT, 1.7, true)
 
 
 func _draw_debug_active_state(canvas: Control, font: Font) -> void:
@@ -600,7 +644,7 @@ func _draw_debug_active_state(canvas: Control, font: Font) -> void:
 	var accent := DEBUG_PAUSED_COLOR if paused else DEBUG_ACTIVE_COLOR
 	var pulse := 0.5 + 0.5 * sin(_debug_anim_time * 4.5)
 	var s := clampf(zoom, 0.55, 1.45)
-	var radius := 12.0 * s
+	var radius := float(WorkspaceTheme.NODE_RADIUS) * s
 	var ci := canvas.get_canvas_item()
 
 	# Soft breathing outer glow around the active state card
@@ -610,7 +654,7 @@ func _draw_debug_active_state(canvas: Control, font: Font) -> void:
 	glow_box.draw(ci, rect.grow(5.5 * s))
 
 	# Crisp active border
-	_draw_rounded_outline(canvas, rect.grow(1.5 * s), radius + 1.5 * s, accent, maxf(2.2, 2.8 * s))
+	_draw_rounded_outline(canvas, rect.grow(1.5 * s), radius + 1.5 * s, accent, maxf(2.0, 2.4 * s))
 
 	# Top-right live status badge
 	var badge_text := "⏸ 暂停" if paused else "▶ 播放中"
@@ -620,10 +664,10 @@ func _draw_debug_active_state(canvas: Control, font: Font) -> void:
 	var badge_size := Vector2(badge_ts.x + badge_pad.x * 2.0, maxf(badge_ts.y, font.get_height(badge_font_sz)) + badge_pad.y * 2.0)
 	var badge_rect := Rect2(Vector2(rect.end.x - badge_size.x - 4.0 * s, rect.position.y - badge_size.y * 0.65), badge_size)
 	var badge_box := StyleBoxFlat.new()
-	badge_box.bg_color = Color(0.08, 0.14, 0.13, 0.96) if not paused else Color(0.18, 0.15, 0.08, 0.96)
+	badge_box.bg_color = WorkspaceTheme.SURFACE
 	badge_box.border_color = accent
 	badge_box.set_border_width_all(1)
-	badge_box.set_corner_radius_all(maxi(4, roundi(6.0 * s)))
+	badge_box.set_corner_radius_all(clampi(roundi(4.0 * s), 3, 6))
 	badge_box.draw(ci, badge_rect)
 	canvas.draw_string(
 		font,
@@ -642,10 +686,10 @@ func _draw_debug_active_state(canvas: Control, font: Font) -> void:
 	var bar_w := maxf(rect.size.x, 148.0 * s)
 	var bar_rect := Rect2(Vector2(rect.position.x + (rect.size.x - bar_w) * 0.5, rect.end.y + 6.0 * s), Vector2(bar_w, bar_h))
 	var track_box := StyleBoxFlat.new()
-	track_box.bg_color = Color(0.07, 0.10, 0.14, 0.95)
+	track_box.bg_color = Color(WorkspaceTheme.BG_DEEP.r, WorkspaceTheme.BG_DEEP.g, WorkspaceTheme.BG_DEEP.b, 0.95)
 	track_box.border_color = Color(accent.r, accent.g, accent.b, 0.78)
 	track_box.set_border_width_all(1)
-	track_box.set_corner_radius_all(maxi(4, roundi(6.0 * s)))
+	track_box.set_corner_radius_all(clampi(roundi(4.0 * s), 3, 6))
 	track_box.draw(ci, bar_rect)
 
 	var progress := clampf(float(action.get("progress", 0.0)), 0.0, 1.0) if has_action else 1.0
@@ -676,7 +720,7 @@ func _draw_debug_active_state(canvas: Control, font: Font) -> void:
 	var info_ts := font.get_string_size(info_text, HORIZONTAL_ALIGNMENT_LEFT, -1, info_font_sz)
 	var text_x := bar_rect.position.x + maxf(6.0 * s, (bar_rect.size.x - info_ts.x) * 0.5)
 	var text_y := bar_rect.position.y + (bar_rect.size.y - font.get_height(info_font_sz)) * 0.5 + font.get_ascent(info_font_sz)
-	canvas.draw_string(font, Vector2(text_x, text_y), info_text, HORIZONTAL_ALIGNMENT_LEFT, bar_rect.size.x - 8.0 * s, info_font_sz, Color("f0f8ff"))
+	canvas.draw_string(font, Vector2(text_x, text_y), info_text, HORIZONTAL_ALIGNMENT_LEFT, bar_rect.size.x - 8.0 * s, info_font_sz, WorkspaceTheme.TEXT)
 
 
 func _draw_route_flow_pulses(canvas: Control, route: Dictionary, color: Color) -> void:
@@ -719,7 +763,8 @@ func _draw_condition_card(
 	accent: Color,
 	alpha: float,
 	is_hovered: bool,
-	is_selected: bool
+	is_selected: bool,
+	is_debug: bool = false
 ) -> void:
 	var card: Dictionary = route.card
 	var emphasized := is_hovered or is_selected
@@ -729,52 +774,48 @@ func _draw_condition_card(
 	if not Rect2(Vector2.ZERO, size).grow(8.0).intersects(rect):
 		return
 
-	var radius := clampi(roundi(7.0 * scale_factor), 3, 14)
+	var radius := clampi(roundi(float(WorkspaceTheme.RADIUS_SM) * scale_factor), 2, 8)
 	var ci := canvas.get_canvas_item()
 
 	# Subtle shadow / glow
-	if is_selected or is_hovered:
+	var shadow_box := StyleBoxFlat.new()
+	shadow_box.bg_color = Color(0.0, 0.0, 0.0, 0.50 * alpha)
+	shadow_box.set_corner_radius_all(radius)
+	shadow_box.draw(ci, Rect2(rect.position + Vector2(0.0, 1.0 * scale_factor), rect.size))
+	if is_selected:
 		var glow_box := StyleBoxFlat.new()
-		glow_box.bg_color = Color(1.0, 0.80, 0.42, 0.22) if is_selected else Color(0.50, 0.76, 1.0, 0.20)
-		glow_box.set_corner_radius_all(radius + 3)
-		glow_box.draw(ci, rect.grow(3.5 * clampf(scale_factor, 0.7, 1.3)))
-	else:
-		var shadow_box := StyleBoxFlat.new()
-		shadow_box.bg_color = Color(0.03, 0.04, 0.06, 0.42 * alpha)
-		shadow_box.set_corner_radius_all(radius)
-		shadow_box.draw(ci, Rect2(rect.position + Vector2(0.0, 2.0 * scale_factor), rect.size))
+		glow_box.bg_color = Color(WorkspaceTheme.ACCENT_SOFT.r, WorkspaceTheme.ACCENT_SOFT.g, WorkspaceTheme.ACCENT_SOFT.b, WorkspaceTheme.ACCENT_SOFT.a * alpha)
+		glow_box.set_corner_radius_all(radius + 2)
+		glow_box.draw(ci, rect.grow(2.5 * clampf(scale_factor, 0.7, 1.3)))
 
 	var paused: bool = bool(card.get("paused", false))
 	var panel := StyleBoxFlat.new()
+	panel.bg_color = Color(WorkspaceTheme.CARD_BG.r, WorkspaceTheme.CARD_BG.g, WorkspaceTheme.CARD_BG.b, 0.98 * alpha)
 	if is_selected:
-		panel.bg_color = Color(0.16, 0.19, 0.24, 0.98 * alpha)
-		panel.border_color = SELECTED_WIRE_COLOR
-		panel.set_border_width_all(maxi(1, roundi(1.8 * clampf(scale_factor, 0.75, 1.3))))
-	elif is_hovered:
-		panel.bg_color = Color(0.14, 0.19, 0.26, 0.98 * alpha)
-		panel.border_color = HOVER_WIRE_COLOR.darkened(0.08)
+		panel.border_color = WorkspaceTheme.ACCENT
 		panel.set_border_width_all(maxi(1, roundi(1.5 * clampf(scale_factor, 0.75, 1.3))))
+	elif is_hovered:
+		panel.border_color = WorkspaceTheme.BORDER_STRONG
+		panel.set_border_width_all(1)
+	elif is_debug:
+		panel.border_color = Color(WorkspaceTheme.SUCCESS.r, WorkspaceTheme.SUCCESS.g, WorkspaceTheme.SUCCESS.b, alpha)
+		panel.set_border_width_all(1)
 	else:
-		panel.bg_color = Color(0.11, 0.14, 0.19, 0.93 * alpha)
-		var border_col := Color("495465") if paused else accent.darkened(0.30)
-		border_col.a = 0.88 * alpha
-		panel.border_color = border_col
+		panel.border_color = Color(WorkspaceTheme.CASING.r, WorkspaceTheme.CASING.g, WorkspaceTheme.CASING.b, 0.95 * alpha)
 		panel.set_border_width_all(1)
 	panel.set_corner_radius_all(radius)
 	panel.draw(ci, rect)
 
-	# Left accent stripe for instant category association
-	var stripe_col := SELECTED_WIRE_COLOR if is_selected else (HOVER_WIRE_COLOR if is_hovered else accent)
-	stripe_col.a *= 0.85 * alpha
-	var stripe_h := maxf(6.0, rect.size.y - 10.0 * scale_factor)
-	var stripe_x := rect.position.x + 3.2 * scale_factor
-	canvas.draw_line(
-		Vector2(stripe_x, rect.position.y + (rect.size.y - stripe_h) * 0.5),
-		Vector2(stripe_x, rect.position.y + (rect.size.y + stripe_h) * 0.5),
-		stripe_col,
-		maxf(1.6, 2.2 * scale_factor),
-		true
-	)
+	# 1px top inner highlight
+	var hi_col := WorkspaceTheme.INNER_HIGHLIGHT
+	hi_col.a *= alpha
+	if rect.size.x > 6.0:
+		canvas.draw_line(
+			Vector2(rect.position.x + 2.0, rect.position.y + 1.5),
+			Vector2(rect.end.x - 2.0, rect.position.y + 1.5),
+			hi_col,
+			1.0
+		)
 
 	var pad_x := CardFormatter.PAD_X * scale_factor
 	var pad_y := CardFormatter.PAD_Y * scale_factor
@@ -789,11 +830,11 @@ func _draw_condition_card(
 		var header_right: String = String(card.get("header_right", ""))
 		var header_h := float(card.get("header_height", 15.0)) * scale_factor
 		var header_ascent := font.get_ascent(header_font_sz)
-		var h_col := Color("9dc6ee")
+		var h_col := WorkspaceTheme.ACCENT_GLOW
 		if header_left.begins_with("任一"):
-			h_col = Color("ebbf7f")
+			h_col = WorkspaceTheme.WARNING
 		elif header_left.begins_with("非"):
-			h_col = Color("ee9d99")
+			h_col = WorkspaceTheme.DANGER
 		h_col.a = alpha
 		canvas.draw_string(
 			font,
@@ -810,7 +851,7 @@ func _draw_condition_card(
 		canvas.draw_line(
 			Vector2(rect.position.x + pad_x, cursor_y),
 			Vector2(rect.end.x - pad_x, cursor_y),
-			Color(0.75, 0.82, 0.92, 0.13 * alpha),
+			Color(WorkspaceTheme.BORDER_STRONG.r, WorkspaceTheme.BORDER_STRONG.g, WorkspaceTheme.BORDER_STRONG.b, 0.45 * alpha),
 			1.0
 		)
 		cursor_y += (CardFormatter.HEADER_DIVIDER_GAP * 0.5) * scale_factor
@@ -823,11 +864,11 @@ func _draw_condition_card(
 		var row: Dictionary = rows[i]
 		var indent_px := float(int(row.get("indent", 0))) * CardFormatter.INDENT_STEP * scale_factor
 		var text: String = String(row.get("display_text", row.get("text", "")))
-		var row_col := Color("e6edf7")
+		var row_col := WorkspaceTheme.TEXT
 		if paused:
-			row_col = Color("94a1b4")
+			row_col = WorkspaceTheme.MUTED
 		elif bool(row.get("is_group", false)):
-			row_col = Color("a9c4e2")
+			row_col = WorkspaceTheme.TEXT_SECONDARY
 		row_col.a = alpha
 		canvas.draw_string(
 			font,
@@ -859,12 +900,12 @@ func _draw_priority_badge(
 	var bh := maxf(t_size.y, font.get_height(font_size)) + 2.0 * scale_factor
 	var brect := Rect2(Vector2(right_x - bw, center_y - bh * 0.5), Vector2(bw, bh))
 	var bstyle := StyleBoxFlat.new()
-	bstyle.bg_color = Color(0.95, 0.75, 0.42, 0.16 * alpha)
-	bstyle.border_color = Color(0.95, 0.77, 0.45, 0.45 * alpha)
+	bstyle.bg_color = Color(WorkspaceTheme.AMBER.r, WorkspaceTheme.AMBER.g, WorkspaceTheme.AMBER.b, 0.16 * alpha)
+	bstyle.border_color = Color(WorkspaceTheme.AMBER.r, WorkspaceTheme.AMBER.g, WorkspaceTheme.AMBER.b, 0.45 * alpha)
 	bstyle.set_border_width_all(1)
 	bstyle.set_corner_radius_all(maxi(2, roundi(4.0 * scale_factor)))
 	bstyle.draw(canvas.get_canvas_item(), brect)
-	var bcol := Color("f5cf87")
+	var bcol := WorkspaceTheme.AMBER.lightened(0.22)
 	bcol.a = alpha
 	canvas.draw_string(
 		font,
@@ -894,17 +935,19 @@ func _draw_connection_preview(canvas: Control) -> void:
 	var preview_graph := Router.build_preview_route(from_rect, _drag_preferred_side, _canvas_to_graph(_pointer_pos), target_rect)
 	var preview_canvas := _route_to_canvas(preview_graph)
 	var wire_col := SELECTED_WIRE_COLOR if valid_target else INVALID_PREVIEW_COLOR
-	var glow_col := Color(1.0, 0.82, 0.49, 0.22) if valid_target else Color(0.92, 0.52, 0.50, 0.20)
-	_draw_single_route(canvas, preview_canvas, wire_col, glow_col, 2.5, not valid_target)
+	var glow_col := WorkspaceTheme.ACCENT_SOFT if valid_target else WorkspaceTheme.DANGER_SOFT
+	_draw_single_route(canvas, preview_canvas, wire_col, wire_col, glow_col, 2.5, not valid_target)
 
 
 func _draw_single_route(
 	canvas: Control,
 	route: Dictionary,
 	wire_color: Color,
+	head_color: Color,
 	glow_color: Color,
 	base_width: float,
-	dashed: bool
+	dashed: bool,
+	dash_offset: float = 0.0
 ) -> void:
 	var points: PackedVector2Array = route.points
 	if points.size() < 2:
@@ -923,15 +966,15 @@ func _draw_single_route(
 
 	if trimmed.size() >= 2:
 		if dashed:
-			_draw_dashed_polyline(canvas, trimmed, WIRE_CASING_COLOR, width + 2.4 * s, 8.5 * s, 5.5 * s)
-			_draw_dashed_polyline(canvas, trimmed, wire_color, width, 8.5 * s, 5.5 * s)
+			_draw_dashed_polyline(canvas, trimmed, WIRE_CASING_COLOR, width + 2.4 * s, 8.5 * s, 5.5 * s, dash_offset)
+			_draw_dashed_polyline(canvas, trimmed, wire_color, width, 8.5 * s, 5.5 * s, dash_offset)
 		else:
 			canvas.draw_polyline(trimmed, WIRE_CASING_COLOR, width + 2.4 * s, true)
 			canvas.draw_polyline(trimmed, wire_color, width, true)
 
 	# Origin anchor cap
 	canvas.draw_circle(p_start, 3.0 * s + 1.0, WIRE_CASING_COLOR)
-	canvas.draw_circle(p_start, 2.8 * s, wire_color)
+	canvas.draw_circle(p_start, 2.8 * s, head_color)
 
 	# Crisp swept arrowhead at target border
 	var perp := Vector2(-tip_dir.y, tip_dir.x)
@@ -947,8 +990,8 @@ func _draw_single_route(
 	])
 	var arrow_poly := PackedVector2Array([p_end, wing_l, notch, wing_r])
 	canvas.draw_colored_polygon(casing_poly, WIRE_CASING_COLOR)
-	canvas.draw_colored_polygon(arrow_poly, wire_color)
-	canvas.draw_polyline(PackedVector2Array([p_end, wing_l, notch, wing_r, p_end]), wire_color, 1.0, true)
+	canvas.draw_colored_polygon(arrow_poly, head_color)
+	canvas.draw_polyline(PackedVector2Array([p_end, wing_l, notch, wing_r, p_end]), head_color, 1.0, true)
 
 
 func _trim_polyline_end(points: PackedVector2Array, trim_dist: float) -> PackedVector2Array:
@@ -975,10 +1018,15 @@ func _draw_dashed_polyline(
 	color: Color,
 	width: float,
 	dash_len: float,
-	gap_len: float
+	gap_len: float,
+	dash_offset: float = 0.0
 ) -> void:
-	var drawing := true
-	var remain := dash_len
+	var cycle := dash_len + gap_len
+	if cycle <= 0.001:
+		return
+	var phase := fposmod(dash_offset, cycle)
+	var drawing := phase < dash_len
+	var remain := (dash_len - phase) if drawing else (cycle - phase)
 	for i in range(points.size() - 1):
 		var a := points[i]
 		var b := points[i + 1]
@@ -1034,7 +1082,7 @@ func _input(event: InputEvent) -> void:
 				get_viewport().set_input_as_handled()
 				selected_connection_delete_requested.emit()
 				return
-			if event.keycode == KEY_ESCAPE:
+			if event.keycode == KEY_ESCAPE and not _has_visible_overlay_exclusion():
 				clear_connection_selection()
 				return
 
@@ -1075,10 +1123,20 @@ func _input(event: InputEvent) -> void:
 
 	if mb.button_index == MOUSE_BUTTON_LEFT and mb.pressed:
 		_consume_left_release = false
-	if mb.button_index == MOUSE_BUTTON_LEFT and not mb.pressed and _consume_left_release:
-		_consume_left_release = false
-		get_viewport().set_input_as_handled()
-		return
+		_reclick_candidate_node = &""
+	if mb.button_index == MOUSE_BUTTON_LEFT and not mb.pressed:
+		if _consume_left_release:
+			_consume_left_release = false
+			_reclick_candidate_node = &""
+			get_viewport().set_input_as_handled()
+			return
+		if not _reclick_candidate_node.is_empty():
+			var clicked_node := _reclick_candidate_node
+			_reclick_candidate_node = &""
+			if point.distance_to(_reclick_press_pos) < 5.0 and _node_body_at_point(point) == clicked_node:
+				var gn := get_node_or_null(NodePath(String(clicked_node))) as GraphNode
+				if gn != null and gn.selected and get_selected_node_names().size() == 1:
+					state_clicked.emit(clicked_node)
 
 	if _dragging_connection:
 		if mb.button_index == MOUSE_BUTTON_LEFT and not mb.pressed:
@@ -1162,7 +1220,8 @@ func _input(event: InputEvent) -> void:
 					connection_open_requested.emit(dbl_id)
 					return
 
-	if _node_body_at_point(point).is_empty():
+	var hit_node := _node_body_at_point(point)
+	if hit_node.is_empty():
 		var candidates := connections_at_point(point, mb.button_index == MOUSE_BUTTON_RIGHT)
 		if not candidates.is_empty():
 			get_viewport().set_input_as_handled()
@@ -1173,6 +1232,13 @@ func _input(event: InputEvent) -> void:
 
 	if mb.button_index == MOUSE_BUTTON_LEFT:
 		clear_connection_selection()
+		if hit_node.is_empty():
+			empty_clicked.emit()
+		elif not mb.double_click and not mb.shift_pressed and not mb.ctrl_pressed:
+			var gn := get_node_or_null(NodePath(String(hit_node))) as GraphNode
+			if gn != null and gn.selected:
+				_reclick_candidate_node = hit_node
+				_reclick_press_pos = point
 	else:
 		get_viewport().set_input_as_handled()
 		context_requested.emit(state_at_point(point), point)
@@ -1232,6 +1298,8 @@ func _update_idle_hover(point: Vector2) -> void:
 	mouse_default_cursor_shape = Control.CURSOR_POINTING_HAND if (not _hovered_anchor.is_empty() or _hovered_route_index >= 0) else Control.CURSOR_ARROW
 	_pointer_pos = point
 	_update_hover_feedback()
+	if prev_route != _hovered_route_index:
+		_hover_fade = 0.0
 	if prev_node != _hovered_node or prev_anchor != _hovered_anchor or prev_route != _hovered_route_index:
 		_request_redraw()
 
@@ -1265,6 +1333,14 @@ func _update_hover_feedback() -> void:
 	_hover_hint.show()
 
 
+func get_selected_node_names() -> Array[StringName]:
+	var selected: Array[StringName] = []
+	for child in get_children():
+		if child is GraphNode and child.selected:
+			selected.append(child.name)
+	return selected
+
+
 func _is_point_interactive_in_graph(point: Vector2) -> bool:
 	if not Rect2(Vector2.ZERO, size).has_point(point):
 		return false
@@ -1273,6 +1349,10 @@ func _is_point_interactive_in_graph(point: Vector2) -> bool:
 	if _hud_controls is Array:
 		for hud in _hud_controls:
 			if is_instance_valid(hud) and hud.is_visible_in_tree() and _control_contains_point(hud, point):
+				return false
+	if _overlay_exclusions is Array:
+		for overlay in _overlay_exclusions:
+			if is_instance_valid(overlay) and overlay.is_visible_in_tree() and _control_contains_point(overlay, point):
 				return false
 	for child in get_children(true):
 		if child is ScrollBar and child.is_visible_in_tree() and _control_contains_point(child, point):

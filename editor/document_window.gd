@@ -7,6 +7,7 @@ const WorkspaceTheme = preload("res://addons/projectx_fsm/editor/timeline_theme.
 const DOCUMENT_KEY := &"projectx_document_key"
 const RESIZE_BORDER := 6
 const CaptionButton = preload("res://addons/projectx_fsm/editor/window_caption_button.gd")
+const WindowSnapPreview = preload("res://addons/projectx_fsm/editor/window_snap_preview.gd")
 
 signal document_selected(key: String)
 signal document_close_requested(key: String)
@@ -50,6 +51,9 @@ var _title_drag_pending: bool = false
 var _title_press_position := Vector2.ZERO
 var _title_dragging: bool = false
 var _title_pointer_offset := Vector2i.ZERO
+var _title_drag_start_rect := Rect2i()
+var _snap_maximize_screen: int = -1
+var _snap_preview: WindowSnapPreview = null
 var _minimized_views: Dictionary = {}
 var _graph_view_pins: Dictionary = {}
 var _pan_generation: int = 0
@@ -67,10 +71,17 @@ func _init() -> void:
 	close_requested.connect(_on_close_requested)
 	window_input.connect(_on_window_input)
 	size_changed.connect(_sync_window_controls)
+	focus_exited.connect(_on_focus_exited)
+	set_process(false)
 
 
 func _ready() -> void:
 	_ensure_ui()
+
+
+func _exit_tree() -> void:
+	_cancel_title_drag()
+	_dispose_snap_preview()
 
 
 func configure(window_title: String) -> void:
@@ -233,31 +244,71 @@ func _caption_button(glyph: String, tooltip: String, action: Callable) -> Button
 	button.custom_minimum_size = Vector2(44, 44)
 	button.mouse_default_cursor_shape = Control.CURSOR_ARROW
 	button.add_theme_stylebox_override("normal", WorkspaceTheme.surface(Color.TRANSPARENT, Color.TRANSPARENT, 0, Vector2.ZERO))
-	button.add_theme_stylebox_override("hover", WorkspaceTheme.surface(Color("b3464f") if glyph == "close" else WorkspaceTheme.HEADER_HOVER, Color.TRANSPARENT, 0, Vector2.ZERO))
-	button.add_theme_stylebox_override("pressed", WorkspaceTheme.surface(Color("903740") if glyph == "close" else WorkspaceTheme.HEADER_ACTIVE, Color.TRANSPARENT, 0, Vector2.ZERO))
+	button.add_theme_stylebox_override("hover", WorkspaceTheme.surface(WorkspaceTheme.CLOSE_HOVER if glyph == "close" else WorkspaceTheme.HEADER_HOVER, Color.TRANSPARENT, 0, Vector2.ZERO))
+	button.add_theme_stylebox_override("pressed", WorkspaceTheme.surface(WorkspaceTheme.CLOSE_HOVER.darkened(0.18) if glyph == "close" else WorkspaceTheme.HEADER_ACTIVE, Color.TRANSPARENT, 0, Vector2.ZERO))
 	button.pressed.connect(action)
 	_title_bar.add_child(button)
 	return button
 
 
+func _cancel_title_drag() -> void:
+	_title_drag_pending = false
+	_title_dragging = false
+	_title_drag_start_rect = Rect2i()
+	_clear_snap_preview()
+	set_process(false)
+
+
+func _finish_title_drag() -> void:
+	var was_dragging := _title_dragging
+	var snap_screen := _snap_maximize_screen if was_dragging else -1
+	var start_rect := _title_drag_start_rect
+	_cancel_title_drag()
+	if snap_screen >= 0:
+		_maximize_from_snap(snap_screen, start_rect)
+
+
+func _process(_delta: float) -> void:
+	if not (_title_drag_pending or _title_dragging) or DisplayServer.get_name() == "headless":
+		set_process(false)
+		return
+	if not Input.is_mouse_button_pressed(MOUSE_BUTTON_LEFT):
+		_finish_title_drag()
+		return
+	_move_title_drag(DisplayServer.mouse_get_position())
+
+
+func _cursor_screen_position(event: InputEventMouse) -> Vector2i:
+	if DisplayServer.get_name() != "headless":
+		return DisplayServer.mouse_get_position()
+	var scale := content_scale_factor if content_scale_factor > 0.0 else 1.0
+	return position + Vector2i((event.global_position * scale).round())
+
+
 func _on_title_input(event: InputEvent) -> void:
 	if event is InputEventMouseButton and event.button_index == MOUSE_BUTTON_LEFT:
 		if event.pressed:
-			_title_drag_pending = false
-			_title_dragging = false
+			_cancel_title_drag()
 			if event.double_click: _toggle_maximized()
 			else:
+				var cursor := _cursor_screen_position(event)
+				_title_drag_start_rect = _restore_rect if (_maximized and _restore_rect.has_area()) else Rect2i(position, size)
 				_title_drag_pending = true
-				_title_press_position = position + Vector2i(event.global_position)
-				_title_pointer_offset = Vector2i(event.global_position)
+				_title_press_position = Vector2(cursor)
+				_title_pointer_offset = cursor - position
+				if DisplayServer.get_name() != "headless":
+					set_process(true)
 		else:
 			# Accumulated input can deliver release before the last motion.
-			_move_title_drag(position + Vector2i(event.global_position))
-			_title_drag_pending = false
-			_title_dragging = false
+			_move_title_drag(_cursor_screen_position(event))
+			_finish_title_drag()
 		_title_dragger.accept_event()
 	elif event is InputEventMouseMotion and (_title_drag_pending or _title_dragging):
-		_move_title_drag(position + Vector2i(event.global_position))
+		if DisplayServer.get_name() != "headless" and ((event.button_mask & MOUSE_BUTTON_MASK_LEFT) == 0 or not Input.is_mouse_button_pressed(MOUSE_BUTTON_LEFT)):
+			_finish_title_drag()
+			_title_dragger.accept_event()
+			return
+		_move_title_drag(_cursor_screen_position(event))
 		_title_dragger.accept_event()
 
 
@@ -268,9 +319,60 @@ func _move_title_drag(cursor: Vector2i) -> void:
 		if _maximized:
 			var ratio := clampf(float(_title_pointer_offset.x) / maxf(size.x, 1.0), 0.0, 1.0)
 			var top_offset := clampi(_title_pointer_offset.y, 8, 36)
-			_restore_window()
+			var restored_size := _restore_rect.size if _restore_rect.has_area() else size
+			var next_offset := Vector2i(roundi(float(restored_size.x) * ratio), top_offset)
+			_restore_window(cursor - next_offset)
 			_title_pointer_offset = Vector2i(roundi(size.x * ratio), top_offset)
-	if _title_dragging: position = cursor - _title_pointer_offset
+	if _title_dragging:
+		position = cursor - _title_pointer_offset
+		_update_snap_preview(cursor)
+
+
+func _ensure_snap_preview() -> WindowSnapPreview:
+	if is_instance_valid(_snap_preview):
+		return _snap_preview
+	_snap_preview = WindowSnapPreview.new()
+	var host_parent := get_parent()
+	if host_parent == null and is_inside_tree():
+		host_parent = get_tree().root
+	if host_parent != null:
+		host_parent.add_child(_snap_preview)
+	return _snap_preview
+
+
+func _dispose_snap_preview() -> void:
+	if is_instance_valid(_snap_preview):
+		_snap_preview.hide_preview()
+		_snap_preview.queue_free()
+	_snap_preview = null
+	_snap_maximize_screen = -1
+
+
+func _update_snap_preview(cursor: Vector2i) -> void:
+	var screen_idx := WindowSnapPreview.detect_top_snap_screen(cursor)
+	if screen_idx < 0:
+		_clear_snap_preview()
+		return
+	var usable := WindowSnapPreview.screen_usable_rect(screen_idx)
+	if not usable.has_area():
+		_clear_snap_preview()
+		return
+	_snap_maximize_screen = screen_idx
+	_ensure_snap_preview().show_for_rect(usable)
+
+
+func _clear_snap_preview() -> void:
+	_snap_maximize_screen = -1
+	if is_instance_valid(_snap_preview):
+		_snap_preview.hide_preview()
+
+
+func _maximize_from_snap(screen_idx: int, start_rect: Rect2i) -> void:
+	_preserve_graph_views(_capture_graph_views())
+	_restore_rect = WindowSnapPreview.compute_restore_rect(start_rect, Rect2i(position, size), WindowSnapPreview.screen_usable_rect(screen_idx))
+	_maximized = true
+	_apply_maximized_bounds(screen_idx)
+	_sync_window_controls()
 
 
 func _toggle_maximized() -> void:
@@ -284,27 +386,40 @@ func _toggle_maximized() -> void:
 	_sync_window_controls()
 
 
-func _restore_window() -> void:
+func _restore_window(target_position: Variant = null) -> void:
 	var views := _capture_graph_views()
 	_preserve_graph_views(views)
 	var was_visible := visible
+	var needs_native_reset := was_visible and mode != Window.MODE_WINDOWED and DisplayServer.get_name() != "headless"
 	_maximized = false
+	if needs_native_reset:
+		# Reapply native visibility after Windows restores a natively maximized borderless window.
+		hide()
 	mode = Window.MODE_WINDOWED
 	if _restore_rect.has_area():
 		size = _restore_rect.size
+	if target_position is Vector2i:
+		position = target_position
+	elif _restore_rect.has_area():
 		position = _restore_rect.position
-	if was_visible:
-		# Reapply native visibility after Windows restores a borderless window.
-		hide()
+	if needs_native_reset:
 		show()
 		grab_focus()
 	_sync_window_controls()
 
 
-func _apply_maximized_bounds() -> void:
+func _on_focus_exited() -> void:
+	if (_title_drag_pending or _title_dragging) and DisplayServer.get_name() != "headless" and not Input.is_mouse_button_pressed(MOUSE_BUTTON_LEFT):
+		_finish_title_drag()
+
+
+func _apply_maximized_bounds(screen_idx: int = -1) -> void:
+	if DisplayServer.get_name() == "headless":
+		return
 	# Windows borderless maximize can resize the client while still reporting
 	# MODE_WINDOWED. Own the restore geometry and use the monitor's work area.
-	var work_area := DisplayServer.screen_get_usable_rect(current_screen)
+	var target_screen := screen_idx if screen_idx >= 0 else current_screen
+	var work_area := DisplayServer.screen_get_usable_rect(target_screen)
 	if work_area.has_area():
 		position = work_area.position
 		size = work_area.size
@@ -553,8 +668,7 @@ func _sync_pin_button() -> void:
 
 
 func _on_close_requested() -> void:
-	_title_drag_pending = false
-	_title_dragging = false
+	_cancel_title_drag()
 	hide()
 	workspace_hidden.emit()
 

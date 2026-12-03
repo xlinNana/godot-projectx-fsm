@@ -24,18 +24,36 @@ var _summary_panel: PanelContainer
 var _summary_rows: VBoxContainer
 var _preview: Control
 var _summary_key: Array = []
+var _connected_definition: Resource
+
+
+func _enter_tree() -> void:
+	_reconnect_definition()
+	if is_instance_valid(_source):
+		_refresh()
 
 
 func _ready() -> void:
 	name = "TransitionConfiguration"
 	auto_translate_mode = Node.AUTO_TRANSLATE_MODE_DISABLED
-	add_theme_constant_override("separation", 12)
-	var endpoints := GridContainer.new()
-	endpoints.columns = 2
-	endpoints.add_theme_constant_override("h_separation", 12)
-	add_child(endpoints)
-	_source = _endpoint(endpoints, "来源", "TransitionSource")
-	_target = _endpoint(endpoints, "目标", "TransitionTarget")
+	size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	add_theme_constant_override("separation", 6)
+	var endpoints_card := PanelContainer.new()
+	endpoints_card.name = "TransitionEndpointsBar"
+	endpoints_card.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	endpoints_card.add_theme_stylebox_override("panel", WorkspaceTheme.surface(WorkspaceTheme.SURFACE, WorkspaceTheme.BORDER_SUBTLE, 5, Vector2(8, 4)))
+	add_child(endpoints_card)
+	var endpoints := HBoxContainer.new()
+	endpoints.add_theme_constant_override("separation", 6)
+	endpoints_card.add_child(endpoints)
+	_source = _endpoint(endpoints, "TransitionSource", HORIZONTAL_ALIGNMENT_LEFT)
+	var arrow := Label.new()
+	arrow.text = "→"
+	arrow.size_flags_horizontal = Control.SIZE_SHRINK_CENTER
+	arrow.add_theme_font_size_override("font_size", 12)
+	arrow.add_theme_color_override("font_color", WorkspaceTheme.ACCENT)
+	endpoints.add_child(arrow)
+	_target = _endpoint(endpoints, "TransitionTarget", HORIZONTAL_ALIGNMENT_RIGHT)
 	_build_condition_summary()
 	_preview = BlendPreview.new()
 	_preview.edge = edge
@@ -44,25 +62,52 @@ func _ready() -> void:
 	_preview.viewer_provider = viewer_provider
 	_preview.apply_edit = apply_edit
 	add_child(_preview)
-	if definition != null and not definition.changed.is_connected(_refresh):
-		definition.changed.connect(_refresh, CONNECT_DEFERRED)
+	_reconnect_definition()
 	_refresh()
 
 
 func _exit_tree() -> void:
-	if definition != null and definition.changed.is_connected(_refresh):
-		definition.changed.disconnect(_refresh)
+	_disconnect_definition()
 
 
-func _endpoint(parent: Control, title: String, control_name: String) -> Label:
-	var caption := Label.new()
-	caption.text = title
-	caption.theme_type_variation = "TimelineMutedLabel"
-	parent.add_child(caption)
+func _notification(what: int) -> void:
+	if what == NOTIFICATION_PREDELETE:
+		_disconnect_definition()
+
+
+func _reconnect_definition() -> void:
+	if _connected_definition == definition and is_instance_valid(_connected_definition) \
+			and _connected_definition.has_signal("changed") \
+			and _connected_definition.changed.is_connected(_on_definition_changed):
+		return
+	_disconnect_definition()
+	if definition != null and is_instance_valid(definition) and definition.has_signal("changed"):
+		_connected_definition = definition
+		if not definition.changed.is_connected(_on_definition_changed):
+			definition.changed.connect(_on_definition_changed, CONNECT_DEFERRED)
+
+
+func _disconnect_definition() -> void:
+	if _connected_definition != null and is_instance_valid(_connected_definition):
+		if _connected_definition.changed.is_connected(_on_definition_changed):
+			_connected_definition.changed.disconnect(_on_definition_changed)
+	_connected_definition = null
+
+
+func _on_definition_changed() -> void:
+	if not is_inside_tree() or is_queued_for_deletion():
+		return
+	_refresh()
+
+
+func _endpoint(parent: Control, control_name: String, alignment: HorizontalAlignment) -> Label:
 	var value := Label.new()
 	value.name = control_name
 	value.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	value.horizontal_alignment = alignment
 	value.text_overrun_behavior = TextServer.OVERRUN_TRIM_ELLIPSIS
+	value.add_theme_font_size_override("font_size", 12)
+	value.add_theme_color_override("font_color", WorkspaceTheme.TEXT)
 	parent.add_child(value)
 	return value
 
@@ -70,31 +115,35 @@ func _endpoint(parent: Control, title: String, control_name: String) -> Label:
 func _build_condition_summary() -> void:
 	var section := VBoxContainer.new()
 	section.name = "TransitionConditionOverview"
-	section.add_theme_constant_override("separation", 6)
+	section.add_theme_constant_override("separation", 4)
 	add_child(section)
 	var header := HBoxContainer.new()
-	header.add_theme_constant_override("separation", 8)
+	header.add_theme_constant_override("separation", 6)
 	section.add_child(header)
 	var title := Label.new()
 	title.text = "跳转条件"
 	title.theme_type_variation = "TimelineTitle"
+	title.add_theme_font_size_override("font_size", 12)
 	title.size_flags_horizontal = Control.SIZE_EXPAND_FILL
 	header.add_child(title)
 	_open_button = Button.new()
 	_open_button.name = "OpenConditionWindow"
 	_open_button.text = "配置跳转条件"
+	_open_button.focus_mode = Control.FOCUS_NONE
 	_open_button.theme_type_variation = "TimelinePrimaryButton"
+	_open_button.add_theme_font_size_override("font_size", 12)
+	_open_button.custom_minimum_size.y = 24
 	_open_button.tooltip_text = "打开独立条件配置窗口，与动画融合预览分开编辑。"
 	_open_button.pressed.connect(_on_open_condition_window)
 	header.add_child(_open_button)
 	_summary_panel = PanelContainer.new()
 	_summary_panel.name = "TransitionConditionSummary"
-	_summary_panel.add_theme_stylebox_override("panel", WorkspaceTheme.surface(WorkspaceTheme.SURFACE, WorkspaceTheme.LINE, 6, Vector2(10, 8)))
+	_summary_panel.add_theme_stylebox_override("panel", WorkspaceTheme.surface(WorkspaceTheme.SURFACE, WorkspaceTheme.LINE, 5, Vector2(8, 5)))
 	_summary_panel.tooltip_text = "点击上方「配置跳转条件」或双击此处在独立窗口中编辑条件。"
 	_summary_panel.gui_input.connect(_on_summary_input)
 	section.add_child(_summary_panel)
 	_summary_rows = VBoxContainer.new()
-	_summary_rows.add_theme_constant_override("separation", 4)
+	_summary_rows.add_theme_constant_override("separation", 2)
 	_summary_panel.add_child(_summary_rows)
 
 
@@ -116,8 +165,8 @@ func _refresh() -> void:
 	var target_name := _state_name(edge.target)
 	_source.text = source_name
 	_target.text = target_name
-	_source.tooltip_text = source_name
-	_target.tooltip_text = target_name
+	_source.tooltip_text = "来源：" + source_name
+	_target.tooltip_text = "目标：" + target_name
 	_open_button.disabled = not open_condition_window.is_valid()
 	# CardFormatter.format_transition uses edge.editable_rules() without mutating legacy edge.rules.
 	var card := CardFormatter.format_transition(edge)
@@ -136,12 +185,12 @@ func _refresh() -> void:
 	var has_header: bool = bool(card.get("has_header", false))
 	if has_header or not meta_parts.is_empty():
 		var header_row := HBoxContainer.new()
-		header_row.add_theme_constant_override("separation", 8)
+		header_row.add_theme_constant_override("separation", 6)
 		_summary_rows.add_child(header_row)
 		var mode_label := Label.new()
 		mode_label.size_flags_horizontal = Control.SIZE_EXPAND_FILL
 		mode_label.text = String(card.get("header_left", "")) if has_header else "条件概览"
-		mode_label.add_theme_font_size_override("font_size", 12)
+		mode_label.add_theme_font_size_override("font_size", 11)
 		if has_header and mode_label.text.begins_with("任一"):
 			mode_label.add_theme_color_override("font_color", WorkspaceTheme.AMBER)
 		elif has_header and (mode_label.text.begins_with("非") or mode_label.text.begins_with("!")):
@@ -164,7 +213,7 @@ func _refresh() -> void:
 		var bullet := "· " if bool(row.get("bullet", false)) else ""
 		line.text = indent_prefix + bullet + String(row.get("text", ""))
 		line.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
-		line.add_theme_font_size_override("font_size", 13)
+		line.add_theme_font_size_override("font_size", 12)
 		if paused:
 			line.add_theme_color_override("font_color", WorkspaceTheme.MUTED)
 		elif bool(row.get("is_group", false)):

@@ -12,6 +12,7 @@ var entity_profile: Resource
 
 signal frame_changed(frame: float)
 var minimum_view_size := Vector2(300, 260)
+var compact_mode: bool = false
 var rig: Node3D
 var clip: Resource
 var blend_space: Resource
@@ -21,6 +22,9 @@ var frame: float = 0.0
 var _time: float = 0.0
 var _label: Label
 var _play_button: Button
+var _focus_button: Button
+var _reset_button: Button
+var _tools: Control
 var _binding: Array = []
 var _world: Node3D
 var _rig_kind: String = ""
@@ -69,22 +73,68 @@ func _ensure_scene() -> bool:
 	_viewport.size_changed.connect(_view.viewport_resized)
 	var tools := HFlowContainer.new()
 	tools.name = "PreviewTools"
+	_tools = tools
 	add_child(tools)
 	_play_button = Button.new()
 	_play_button.text = "播放 / 暂停"
 	_play_button.pressed.connect(func() -> void: playing = not playing)
 	tools.add_child(_play_button)
-	for entry in [["聚焦 F", false], ["重置视角", true]]:
-		var button := Button.new()
-		button.text = entry[0]
-		button.pressed.connect(focus_character.bind(entry[1]))
-		tools.add_child(button)
+	_focus_button = Button.new()
+	_focus_button.text = "聚焦 F"
+	_focus_button.focus_mode = Control.FOCUS_NONE
+	_focus_button.tooltip_text = "聚焦预览角色（快捷键 F）"
+	_focus_button.pressed.connect(focus_character.bind(false))
+	tools.add_child(_focus_button)
+	_reset_button = Button.new()
+	_reset_button.text = "重置视角"
+	_reset_button.focus_mode = Control.FOCUS_NONE
+	_reset_button.tooltip_text = "重置相机视角与方向"
+	_reset_button.pressed.connect(focus_character.bind(true))
+	tools.add_child(_reset_button)
 	_label = Label.new()
 	_label.text = EMPTY_STATUS
 	_label.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
 	add_child(_label)
 	_ensure_compact_tools()
+	_apply_compact_mode()
 	return true
+
+
+func set_compact_mode(enabled: bool) -> void:
+	compact_mode = enabled
+	_apply_compact_mode()
+
+
+func _apply_compact_mode() -> void:
+	add_theme_constant_override("separation", 3 if compact_mode else 4)
+	if is_instance_valid(_view):
+		_view.custom_minimum_size = minimum_view_size
+	if is_instance_valid(_tools) and _tools is HFlowContainer:
+		_tools.add_theme_constant_override("h_separation", 4 if compact_mode else 6)
+		_tools.add_theme_constant_override("v_separation", 2 if compact_mode else 4)
+	if is_instance_valid(_focus_button):
+		_focus_button.theme_type_variation = "ToolbarButton" if compact_mode else ""
+		_focus_button.custom_minimum_size.y = 22 if compact_mode else 0
+		if compact_mode:
+			_focus_button.add_theme_font_size_override("font_size", 11)
+		else:
+			_focus_button.remove_theme_font_size_override("font_size")
+	if is_instance_valid(_reset_button):
+		_reset_button.text = "重置" if compact_mode else "重置视角"
+		_reset_button.theme_type_variation = "ToolbarButton" if compact_mode else ""
+		_reset_button.custom_minimum_size.y = 22 if compact_mode else 0
+		if compact_mode:
+			_reset_button.add_theme_font_size_override("font_size", 11)
+		else:
+			_reset_button.remove_theme_font_size_override("font_size")
+	if is_instance_valid(_help):
+		_help.custom_minimum_size = Vector2(20, 22) if compact_mode else Vector2(24, 0)
+		if compact_mode:
+			_help.theme_type_variation = "TimelineMutedLabel"
+			_help.add_theme_font_size_override("font_size", 11)
+		else:
+			_help.theme_type_variation = ""
+			_help.remove_theme_font_size_override("font_size")
 
 
 func _ensure_compact_tools() -> void:
