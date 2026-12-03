@@ -1,10 +1,10 @@
 @tool
 extends RefCounted
-## ProjectX "Shader Graph Compact + Depth" workspace theme (PALETTE_REVISION = 4).
+## ProjectX "Shader Graph Compact + Depth" workspace theme (PALETTE_REVISION = 5).
 ## Pure neutral gray elevation hierarchy with crisp depth borders, usable in both
 ## the Godot editor and headless/standalone previews.
 
-const PALETTE_REVISION := 4
+const PALETTE_REVISION := 5
 
 # Elevation surfaces (deepest -> highest)
 const BG_DEEP := Color("181818")
@@ -12,6 +12,7 @@ const BG := Color("1c1c1c")
 const PREVIEW_BG := Color("161616")
 const INPUT_BG := Color("1a1a1a")
 const SURFACE := Color("232323")
+const DRAWER_BG := SURFACE
 const SURFACE_ELEVATED := Color("2c2c2c")
 const SURFACE_HOVER := Color("3a3a3a")
 const HEADER_FILL := Color("353535")
@@ -24,6 +25,14 @@ const LINE := Color("3a3a3a")
 const BORDER_STRONG := Color("4a4a4a")
 const NODE_EDGE := Color("121212")
 const CASING := Color("141414")
+const WINDOW_RIM := Color("3d3d3d")
+const WINDOW_RIM_FOCUS := Color("3f6fa8")
+
+# Typography scale
+const FONT_CAPTION := 11
+const FONT_BODY := 12
+const FONT_HEADING := 13
+const FONT_TITLE := 14
 
 # Typography
 const TEXT := Color("e0e0e0")
@@ -136,7 +145,38 @@ static func bp_color(category: String) -> Color:
 	return BP_DATA
 
 
+static func _editor_theme() -> Theme:
+	if Engine.is_editor_hint() and Engine.has_singleton(&"EditorInterface"):
+		var iface: Object = Engine.get_singleton(&"EditorInterface")
+		if iface != null and iface.has_method(&"get_editor_theme"):
+			return iface.call(&"get_editor_theme") as Theme
+	return null
+
+
+static func ui_font() -> Font:
+	var editor_theme := _editor_theme()
+	if editor_theme != null and editor_theme.has_font(&"main", &"EditorFonts"):
+		var font := editor_theme.get_font(&"main", &"EditorFonts")
+		if font != null:
+			return font
+	return ThemeDB.fallback_font
+
+
+static func ui_bold_font() -> Font:
+	var editor_theme := _editor_theme()
+	if editor_theme != null and editor_theme.has_font(&"main_bold", &"EditorFonts"):
+		var font := editor_theme.get_font(&"main_bold", &"EditorFonts")
+		if font != null:
+			return font
+	return _synthetic_semibold(ui_font())
+
+
 static func mono_font() -> Font:
+	var editor_theme := _editor_theme()
+	if editor_theme != null and editor_theme.has_font(&"source", &"EditorFonts"):
+		var font := editor_theme.get_font(&"source", &"EditorFonts")
+		if font != null:
+			return font
 	if _mono_font == null:
 		var sys := SystemFont.new()
 		sys.font_names = PackedStringArray(["Cascadia Code", "JetBrains Mono", "Consolas", "Courier New", "monospace"])
@@ -145,13 +185,22 @@ static func mono_font() -> Font:
 
 
 static func semibold_font(base: Font = null) -> Font:
-	var source: Font = base if base != null else ThemeDB.fallback_font
+	var editor_theme := _editor_theme()
+	if editor_theme != null and editor_theme.has_font(&"main_bold", &"EditorFonts"):
+		var font := editor_theme.get_font(&"main_bold", &"EditorFonts")
+		if font != null:
+			return font
+	var source: Font = base if base != null else ui_font()
+	return _synthetic_semibold(source)
+
+
+static func _synthetic_semibold(source: Font) -> Font:
 	var key := source.get_instance_id() if source != null else 0
 	if _semibold_cache.has(key):
 		return _semibold_cache[key]
 	var variation := FontVariation.new()
 	variation.base_font = source
-	variation.variation_embolden = 0.45
+	variation.variation_embolden = 0.3
 	_semibold_cache[key] = variation
 	return variation
 
@@ -177,9 +226,10 @@ static func workspace() -> Theme:
 		return _shared
 	# Reconfigure the same Theme after script reload so existing Controls update.
 	var result := _shared if _shared != null else Theme.new()
-	result.default_font_size = 12
+	result.default_font = ui_font()
+	result.default_font_size = FONT_BODY
 
-	var title_font := semibold_font(ThemeDB.fallback_font)
+	var title_font := ui_bold_font()
 
 	# --- Labels & Typography Variations ---
 	result.set_color("font_color", "Label", TEXT)
@@ -187,17 +237,22 @@ static func workspace() -> Theme:
 
 	result.set_type_variation("TimelineTitle", "Label")
 	result.set_font("font", "TimelineTitle", title_font)
-	result.set_font_size("font_size", "TimelineTitle", 14)
+	result.set_font_size("font_size", "TimelineTitle", FONT_TITLE)
 	result.set_color("font_color", "TimelineTitle", TEXT)
 
 	result.set_type_variation("TimelineMutedLabel", "Label")
-	result.set_font_size("font_size", "TimelineMutedLabel", 11)
+	result.set_font_size("font_size", "TimelineMutedLabel", FONT_CAPTION)
 	result.set_color("font_color", "TimelineMutedLabel", MUTED)
 
 	result.set_type_variation("SectionTitle", "Label")
 	result.set_font("font", "SectionTitle", title_font)
-	result.set_font_size("font_size", "SectionTitle", 14)
+	result.set_font_size("font_size", "SectionTitle", FONT_HEADING)
 	result.set_color("font_color", "SectionTitle", TEXT)
+
+	result.set_type_variation("PanelHeading", "Label")
+	result.set_font("font", "PanelHeading", title_font)
+	result.set_font_size("font_size", "PanelHeading", FONT_HEADING)
+	result.set_color("font_color", "PanelHeading", TEXT)
 
 	# --- Buttons & Variations ---
 	result.set_color("font_color", "Button", TEXT)
@@ -318,7 +373,7 @@ static func workspace() -> Theme:
 	result.set_stylebox("panel", "SurfaceCard", card_surface())
 
 	result.set_type_variation("ToolbarStrip", "PanelContainer")
-	result.set_stylebox("panel", "ToolbarStrip", toolbar_strip_surface())
+	result.set_stylebox("panel", "ToolbarStrip", toolbar_strip_surface(SURFACE, BORDER_SUBTLE, Vector2(8, 4)))
 
 	# --- PopupMenu ---
 	result.set_color("font_color", "PopupMenu", TEXT)
@@ -466,8 +521,8 @@ static func workspace() -> Theme:
 
 	# --- SplitContainers (slim gutters) ---
 	var split_bg := flat_surface(BG_DEEP)
-	result.set_constant("separation", "HSplitContainer", 4)
-	result.set_constant("separation", "VSplitContainer", 4)
+	result.set_constant("separation", "HSplitContainer", 1)
+	result.set_constant("separation", "VSplitContainer", 1)
 	result.set_stylebox("split_bar_background", "HSplitContainer", split_bg)
 	result.set_stylebox("split_bar_background", "VSplitContainer", split_bg)
 	result.set_icon("grabber", "HSplitContainer", _h_divider_icon())
@@ -499,7 +554,7 @@ static func card_surface(background: Color = SURFACE, border: Color = BORDER_SUB
 	return surface(background, border, RADIUS_MD, padding)
 
 
-static func toolbar_strip_surface(background: Color = SURFACE, border_bottom: Color = BORDER_SUBTLE, padding: Vector2 = Vector2(10, 5)) -> StyleBoxFlat:
+static func toolbar_strip_surface(background: Color = SURFACE, border_bottom: Color = BORDER_SUBTLE, padding: Vector2 = Vector2(8, 4)) -> StyleBoxFlat:
 	var style := StyleBoxFlat.new()
 	style.bg_color = background
 	style.border_color = border_bottom

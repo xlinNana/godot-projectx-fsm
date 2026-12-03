@@ -48,6 +48,7 @@ var _history: Array[Dictionary] = []
 var _history_index: int = -1
 var _history_navigation: bool = false
 var _drawer_mode: bool = false
+var _toolbar_strip: PanelContainer
 var _header_card: PanelContainer
 var _margin: MarginContainer
 var _content_box: VBoxContainer
@@ -100,6 +101,7 @@ func _ensure_ui() -> void:
 	add_child(shell)
 
 	var toolbar_strip := PanelContainer.new()
+	_toolbar_strip = toolbar_strip
 	toolbar_strip.name = "PropertyToolbarStrip"
 	toolbar_strip.theme_type_variation = "ToolbarStrip"
 	shell.add_child(toolbar_strip)
@@ -152,7 +154,7 @@ func _ensure_ui() -> void:
 	_heading.name = "PropertyHeading"
 	_heading.auto_translate_mode = Node.AUTO_TRANSLATE_MODE_DISABLED
 	_heading.theme_type_variation = "TimelineTitle"
-	_heading.add_theme_font_size_override("font_size", 15)
+	_heading.add_theme_font_size_override("font_size", WorkspaceTheme.FONT_TITLE)
 	_heading.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
 	header_box.add_child(_heading)
 	_context_label = Label.new()
@@ -206,6 +208,10 @@ func _apply_drawer_mode() -> void:
 		return
 	if is_instance_valid(_header_card):
 		_header_card.visible = not _drawer_mode
+	if is_instance_valid(_toolbar_strip):
+		_toolbar_strip.visible = not _drawer_mode
+		if not _drawer_mode:
+			_toolbar_strip.remove_theme_stylebox_override("panel")
 	if is_instance_valid(_margin):
 		var pad := 6 if _drawer_mode else 12
 		var top_pad := 6 if _drawer_mode else 10
@@ -216,8 +222,15 @@ func _apply_drawer_mode() -> void:
 	if is_instance_valid(_content_box):
 		_content_box.add_theme_constant_override("separation", 6 if _drawer_mode else 8)
 	if is_instance_valid(_inspector_frame):
-		var frame_pad := Vector2(4, 4) if _drawer_mode else Vector2(6, 6)
-		_inspector_frame.add_theme_stylebox_override("panel", WorkspaceTheme.surface(WorkspaceTheme.BG_DEEP, WorkspaceTheme.BORDER_SUBTLE, WorkspaceTheme.RADIUS_MD, frame_pad))
+		if _drawer_mode:
+			var empty_frame := StyleBoxEmpty.new()
+			empty_frame.content_margin_left = 2
+			empty_frame.content_margin_right = 2
+			empty_frame.content_margin_top = 2
+			empty_frame.content_margin_bottom = 2
+			_inspector_frame.add_theme_stylebox_override("panel", empty_frame)
+		else:
+			_inspector_frame.add_theme_stylebox_override("panel", WorkspaceTheme.surface(WorkspaceTheme.BG_DEEP, WorkspaceTheme.BORDER_SUBTLE, WorkspaceTheme.RADIUS_MD, Vector2(6, 6)))
 	add_theme_stylebox_override("panel", StyleBoxEmpty.new() if _drawer_mode else WorkspaceTheme.flat_surface(WorkspaceTheme.BG))
 
 
@@ -239,6 +252,8 @@ func inspect_resource(owner: Control, resource: Resource, context: Resource = nu
 	var changed_owner: bool = owner_editor != owner
 	var changed_context: bool = changed_owner or inspection_context != context
 	var changed_resource: bool = _resource != resource
+	if changed_owner or changed_resource:
+		commit_pending_edits()
 	if changed_owner and is_instance_valid(owner_editor) and owner_editor.has_method("park_transition_viewer"):
 		owner_editor.park_transition_viewer()
 	if changed_owner:
@@ -332,6 +347,7 @@ func _go_back() -> void:
 
 
 func _save() -> void:
+	commit_pending_edits()
 	if is_instance_valid(owner_editor): save_requested.emit(owner_editor)
 
 
@@ -346,6 +362,7 @@ func clear_owner(owner: Control) -> void:
 
 
 func _clear_target() -> void:
+	commit_pending_edits()
 	if is_instance_valid(owner_editor) and owner_editor.has_method("park_transition_viewer"):
 		owner_editor.park_transition_viewer()
 	_resource = null
@@ -758,6 +775,36 @@ static func _mark_chrome_hidden(node: Node) -> void:
 	if node is Control:
 		(node as Control).visible = false
 	node.set_meta(_META_HIDDEN_CHROME, true)
+
+
+func commit_pending_edits() -> void:
+	var config := _find_transition_configuration(inspector)
+	if is_instance_valid(config) and config.has_method("commit_pending_edits"):
+		config.call("commit_pending_edits")
+
+
+func refresh_tags() -> void:
+	var config := _find_transition_configuration(inspector)
+	if is_instance_valid(config) and config.has_method("refresh_tags"):
+		config.call("refresh_tags")
+
+
+func refresh_input_map() -> void:
+	var config := _find_transition_configuration(inspector)
+	if is_instance_valid(config) and config.has_method("refresh_input_map"):
+		config.call("refresh_input_map")
+
+
+func _find_transition_configuration(node: Node) -> Control:
+	if not is_instance_valid(node):
+		return null
+	if node is Control and (node.name == "TransitionConfiguration" or (node.has_method("commit_pending_edits") and node.has_method("refresh_tags"))):
+		return node as Control
+	for child in node.get_children():
+		var found := _find_transition_configuration(child)
+		if is_instance_valid(found):
+			return found
+	return null
 
 
 func _release_embedded_preview_controls(node: Node) -> void:

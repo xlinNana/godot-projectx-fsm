@@ -22,7 +22,6 @@ const ActionEditor = preload("res://addons/projectx_fsm/editor/action_editor.gd"
 const BlendEditor = preload("res://addons/projectx_fsm/editor/blend_space_editor.gd")
 const BlendSpace = preload("res://addons/projectx_fsm/resources/blend_space_2d.gd")
 const TimelineWindow = preload("res://addons/projectx_fsm/editor/timeline_window.gd")
-const ConditionPanel = preload("res://addons/projectx_fsm/editor/transition_condition_panel.gd")
 const WorkspaceTheme = preload("res://addons/projectx_fsm/editor/timeline_theme.gd")
 const ConfigDrawer = preload("res://addons/projectx_fsm/editor/config_drawer.gd")
 const PropertyPanel = preload("res://addons/projectx_fsm/editor/property_panel.gd")
@@ -105,12 +104,6 @@ var _blend_window: Window
 var _blend_page: Control
 var _blend_state: State
 var _blend_tab_id: String = ""
-var _condition_window: Window
-var _condition_panel: Control
-var _condition_edge: Edge
-var _condition_definition: Resource
-var _condition_window_pinned: bool = false
-var _condition_tab_id: String = ""
 var _reparent_graph_scroll := Vector2.ZERO
 var _reparent_graph_zoom: float = 1.0
 var _has_reparent_graph_state: bool = false
@@ -641,7 +634,7 @@ func ensure_workspace() -> void:
 	dlg_title.theme_type_variation = &"SectionTitle"
 	dlg_header.add_child(dlg_title)
 	var dlg_hint := Label.new()
-	dlg_hint.text = "单击定位连线 · 双击编辑跳转条件"
+	dlg_hint.text = "单击定位连线 · 双击在配置抽屉编辑"
 	dlg_hint.theme_type_variation = &"TimelineMutedLabel"
 	dlg_hint.size_flags_horizontal = Control.SIZE_EXPAND_FILL
 	dlg_hint.horizontal_alignment = HORIZONTAL_ALIGNMENT_RIGHT
@@ -653,9 +646,10 @@ func ensure_workspace() -> void:
 	var dlg_actions := HBoxContainer.new()
 	dlg_actions.add_theme_constant_override("separation", 8)
 	dlg_box.add_child(dlg_actions)
-	_transition_edit_button = _button(dlg_actions, "编辑跳转条件", func() -> void:
+	_transition_edit_button = _button(dlg_actions, "编辑转换", func() -> void:
 		if _selected_transition != null:
-			open_condition_window(_selected_transition), &"TimelinePrimaryButton")
+			_select_transition(_selected_transition)
+			_transition_dialog.hide(), &"TimelinePrimaryButton")
 	_transition_focus_button = _button(dlg_actions, "定位源状态", func() -> void:
 		if _selected_transition != null and is_instance_valid(graph):
 			var src_node := _node_name(_selected_transition.source)
@@ -782,7 +776,6 @@ func show_role_workspace() -> void:
 		_top_role_mode = true
 		_close_action_window()
 		_close_blend_window()
-		close_condition_window()
 		_graph_page.hide()
 		_role_empty.hide()
 		blueprint_page.show()
@@ -796,7 +789,6 @@ func show_role_workspace() -> void:
 	_editing_role = true
 	_close_action_window()
 	_close_blend_window()
-	close_condition_window()
 	_graph_page.hide()
 	if object_blueprint() != null:
 		_role_empty.hide()
@@ -1030,7 +1022,6 @@ func _open_blueprint(item: Resource) -> void:
 	_document_toolbar.show()
 	_close_action_window()
 	_close_blend_window()
-	close_condition_window()
 	_graph_page.hide()
 	blueprint_page.show()
 	blackboard_panel.show()
@@ -1067,7 +1058,6 @@ func _set_document(resource: Definition, path: String, resolve_context: bool = t
 	_editing_standalone = false
 	_standalone_graph = null
 	_standalone_dirty = false
-	close_condition_window()
 	_show_graph_page()
 	var copy := DocumentCopy.clone(resource)
 	definition = copy.draft
@@ -1215,7 +1205,6 @@ func refresh() -> void:
 	if _action_state != null and (not definition.states.has(_action_state) or not _action_state.is_concrete() or _action_state.action == null):
 		_close_action_window()
 		_action_state = null
-	refresh_condition_window()
 	var clip_state := _action_state if _action_state != null else _selected_state
 	_clip = clip_state.action if clip_state != null and clip_state.is_concrete() else null
 	timeline.set_clip(_clip)
@@ -1237,7 +1226,7 @@ func refresh() -> void:
 	elif is_instance_valid(_action_page) and _action_page.visible:
 		_show_graph_page()
 	_title.text = ("* " if dirty else "") + (document_file().get_file() if not document_file().is_empty() else "未保存对象配置" if entity_profile != null else "未保存 FSM")
-	_status.text = "从状态左右锚点拉线或右键「创建转换」（统一左右出线、上下进线）；单击连线预览融合，双击或右键配置跳转条件。"
+	_status.text = "从状态左右锚点拉线或右键「创建转换」（统一左右出线、上下进线）；单击连线在左上角抽屉配置跳转条件与动画融合预览。"
 	if _selected_transition != null: _status.text = "已选中转换：" + _transition_label(_selected_transition)
 	if is_action_window_open() and _selected_transition == null:
 		_status.text = "Timeline 已打开，可自由停靠分屏或独立显示；双击另一状态切换时间轴。"
@@ -1287,12 +1276,6 @@ func is_blend_window_open() -> bool:
 	if _uses_dock_host() and not _blend_tab_id.is_empty():
 		return document_host.is_sub_editor_open(_blend_tab_id)
 	return is_instance_valid(_blend_window) and _blend_window.visible
-
-
-func is_condition_window_open() -> bool:
-	if _uses_dock_host() and not _condition_tab_id.is_empty():
-		return document_host.is_sub_editor_open(_condition_tab_id)
-	return is_instance_valid(_condition_window) and _condition_window.visible
 
 
 func prepare_for_reparent() -> void:
@@ -1690,7 +1673,8 @@ func _on_transition_list_activated(index: int) -> void:
 		var edge := definition.transitions[index]
 		if edge != null:
 			_select_transition(edge)
-			open_condition_window(edge)
+			if is_instance_valid(_transition_dialog):
+				_transition_dialog.hide()
 
 
 func _on_connection_open_requested(transition_id: StringName) -> void:
@@ -1698,7 +1682,6 @@ func _on_connection_open_requested(transition_id: StringName) -> void:
 	for edge in definition.transitions:
 		if edge != null and edge.id == transition_id:
 			_select_transition(edge)
-			open_condition_window(edge)
 			return
 
 
@@ -1722,17 +1705,6 @@ func _select_transition(edge: Edge) -> void:
 	_sync_transition_dialog_actions()
 	_status.text = "已选中转换：" + _transition_label(edge)
 	_inspect(edge)
-	if is_condition_window_open():
-		_condition_edge = edge
-		if is_instance_valid(_condition_panel):
-			if _condition_definition != definition:
-				_condition_definition = definition
-				_condition_panel.set_definition(definition)
-			if _condition_panel.get_transition() != edge:
-				_condition_panel.set_transition(edge)
-			else:
-				_condition_panel.refresh(false)
-		_update_condition_window_title()
 
 
 func _highlight_transition(edge: Edge) -> void:
@@ -1780,7 +1752,7 @@ func _on_connections_picked(connections: Array, position: Vector2, context_menu:
 	for edge in candidates:
 		var label := _transition_label(edge)
 		if context_menu:
-			_add_transition_menu_item("编辑跳转条件：" + label, edge, false, true)
+			_add_transition_menu_item("编辑转换配置：" + label, edge, false, true)
 			_add_transition_menu_item("删除转换：" + label, edge, true, false)
 		else:
 			_add_transition_menu_item("选择转换：" + label, edge, false, false)
@@ -1801,8 +1773,6 @@ func _on_transition_menu_action(id: int) -> void:
 	_select_transition(action.edge)
 	if action.remove:
 		_delete_selected_transition()
-	elif action.get("open_conditions", false):
-		graph.connection_open_requested.emit(action.edge.id)
 
 
 func _state_title(state: State) -> String:
@@ -2398,7 +2368,10 @@ func _add_tag_interval(row: int, frame: int) -> void:
 func refresh_tag_catalog() -> void:
 	if is_instance_valid(timeline): timeline.queue_redraw()
 	if is_instance_valid(graph) and graph.has_method("refresh_cards"): graph.refresh_cards()
-	if is_instance_valid(_condition_panel): _condition_panel.refresh_tags()
+	if is_instance_valid(document_host) and is_instance_valid(document_host.property_panel) and document_host.property_panel.owner_editor == self:
+		document_host.property_panel.refresh_tags()
+	if is_instance_valid(_standalone_property_panel) and _standalone_property_panel.has_method("refresh_tags"):
+		_standalone_property_panel.refresh_tags()
 	if definition != null:
 		definition.emit_changed()
 		if is_instance_valid(_edges) and _edges.item_count == definition.transitions.size():
@@ -2414,7 +2387,10 @@ func refresh_tag_catalog() -> void:
 
 func refresh_input_map() -> void:
 	if is_instance_valid(graph) and graph.has_method("refresh_cards"): graph.refresh_cards()
-	if is_instance_valid(_condition_panel): _condition_panel.refresh_input_map()
+	if is_instance_valid(document_host) and is_instance_valid(document_host.property_panel) and document_host.property_panel.owner_editor == self:
+		document_host.property_panel.refresh_input_map()
+	if is_instance_valid(_standalone_property_panel) and _standalone_property_panel.has_method("refresh_input_map"):
+		_standalone_property_panel.refresh_input_map()
 	if definition != null:
 		definition.emit_changed()
 		if is_instance_valid(_edges) and _edges.item_count == definition.transitions.size():
@@ -2712,7 +2688,10 @@ func validate_document() -> PackedStringArray:
 
 
 func save_document() -> void:
-	commit_condition_edits()
+	if is_instance_valid(document_host) and is_instance_valid(document_host.property_panel) and document_host.property_panel.owner_editor == self:
+		document_host.property_panel.commit_pending_edits()
+	if is_instance_valid(_standalone_property_panel) and _standalone_property_panel.has_method("commit_pending_edits"):
+		_standalone_property_panel.commit_pending_edits()
 	if _editing_standalone and not _standalone_owned:
 		save_standalone()
 		return
@@ -2963,293 +2942,6 @@ func _undo_blend(redo: bool) -> void:
 		if redo:
 			if history.has_redo(): history.redo()
 		elif history.has_undo(): history.undo()
-
-
-func _condition_tab_title() -> String:
-	var doc_label := document_file().get_file() if not document_file().is_empty() else "未保存对象配置" if entity_profile != null else "未保存 FSM"
-	if _condition_edge != null and definition != null and definition.transitions.has(_condition_edge):
-		var route_label := "%s → %s" % [_state_caption(_condition_edge.source), _state_caption(_condition_edge.target)]
-		return "跳转条件 · %s · %s" % [route_label, doc_label]
-	return "跳转条件 · %s" % doc_label
-
-
-func ensure_condition_window() -> void:
-	if not is_instance_valid(_condition_panel):
-		_condition_panel = ConditionPanel.new()
-		_condition_panel.name = "TransitionConditionPanel"
-		_condition_definition = definition
-		_condition_panel.setup(_condition_panel_context())
-		_condition_panel.hide()
-		add_child(_condition_panel)
-	if _uses_dock_host():
-		return
-	var previous_rect := Rect2i()
-	if is_instance_valid(_condition_window) and _condition_window.get_script() != TimelineWindow:
-		previous_rect = Rect2i(_condition_window.position, _condition_window.size)
-		var old_window := _condition_window
-		old_window.hide()
-		if is_instance_valid(_condition_panel) and _condition_panel.get_parent() != self:
-			_condition_panel.reparent(self)
-		_condition_window = null
-		old_window.queue_free()
-	if not is_instance_valid(_condition_window):
-		_condition_window = TimelineWindow.new()
-		_condition_window.name = "ConditionConfigWindow"
-		_condition_window.size = Vector2i(640, 580)
-		_condition_window.min_size = Vector2i(480, 380)
-		_condition_window.configure_chrome("关闭条件配置窗口", "让条件配置窗口保持在其他窗口上方")
-		_condition_window.close_requested.connect(hide_condition_window)
-		_condition_window.window_input.connect(_on_condition_window_input)
-		_condition_window.pinned_changed.connect(set_condition_window_always_on_top)
-		add_child(_condition_window)
-		if previous_rect.has_area():
-			_condition_window.initial_position = Window.WINDOW_INITIAL_POSITION_ABSOLUTE
-			_condition_window.position = previous_rect.position
-			_condition_window.size = previous_rect.size
-	_condition_window.set_content(_condition_panel)
-	_condition_window.set_pinned(_condition_window_pinned)
-
-
-func _condition_panel_context() -> Dictionary:
-	return {
-		"definition": definition,
-		"apply_edit": _apply_condition_edit,
-		"undo_redo": _document_history(),
-		"on_changed": _changed,
-		"on_save": save_document,
-		"on_undo": func() -> void: _undo_condition(false),
-		"on_redo": func() -> void: _undo_condition(true),
-		"on_validate": validate_document,
-		"can_undo": _can_undo_document,
-		"can_redo": _can_redo_document,
-		"entity_profile_provider": animation_profile,
-		"inspect_resource": _inspect,
-		"on_select_transition": _select_transition_by_id,
-	}
-
-
-func _apply_condition_edit(resource: Resource, changes: Dictionary, title: String) -> void:
-	edit_node_configuration(resource, changes, title)
-
-
-func _document_history() -> Object:
-	if history_provider.is_valid():
-		return history_provider.call(definition)
-	if undo_manager != null:
-		return undo_manager.get_history_undo_redo(undo_manager.get_object_history_id(self))
-	return null
-
-
-func _can_undo_document() -> bool:
-	if is_instance_valid(document_host) and document_host.has_method("can_undo_editor"):
-		return document_host.can_undo_editor(self, false)
-	var history := _document_history() as UndoRedo
-	return history != null and history.has_undo()
-
-
-func _can_redo_document() -> bool:
-	if is_instance_valid(document_host) and document_host.has_method("can_undo_editor"):
-		return document_host.can_undo_editor(self, true)
-	var history := _document_history() as UndoRedo
-	return history != null and history.has_redo()
-
-
-func _select_transition_by_id(transition_id: StringName) -> void:
-	if definition == null or transition_id.is_empty(): return
-	for edge in definition.transitions:
-		if edge != null and edge.id == transition_id:
-			_select_transition(edge)
-			return
-
-
-func open_condition_window(edge: Resource = null) -> void:
-	ensure_condition_window()
-	var target_edge: Edge = edge as Edge
-	if target_edge == null:
-		target_edge = _selected_transition
-	if target_edge != null and definition != null and definition.transitions.has(target_edge):
-		_condition_edge = target_edge
-		if _selected_transition != target_edge:
-			_select_transition(target_edge)
-	elif _condition_edge != null and (definition == null or not definition.transitions.has(_condition_edge)):
-		_condition_edge = null
-	if _condition_definition != definition:
-		_condition_definition = definition
-		_condition_panel.set_definition(definition)
-	if _condition_panel.get_transition() != _condition_edge:
-		_condition_panel.set_transition(_condition_edge)
-	else:
-		_condition_panel.refresh(true)
-	_condition_panel.show()
-	if _uses_dock_host():
-		_condition_tab_id = document_host.open_sub_editor_tab(
-			self,
-			"condition",
-			_condition_panel,
-			_condition_tab_title(),
-			"transition_conditions",
-			Vector2i(640, 580),
-			Vector2i(480, 380),
-			{
-				"tooltip": _condition_tab_title(),
-				"on_before_reparent": func() -> void:
-					if is_instance_valid(_condition_panel) and _condition_panel.has_method("prepare_for_reparent"):
-						_condition_panel.prepare_for_reparent(),
-				"on_after_reparent": func() -> void:
-					if is_instance_valid(_condition_panel) and _condition_panel.has_method("after_reparent"):
-						_condition_panel.after_reparent(),
-				"on_closed": _on_condition_tab_closed,
-				"on_shortcut": _handle_condition_shortcut,
-			}
-		)
-		_update_condition_window_title()
-		return
-	_update_condition_window_title()
-	_condition_window.show_workspace()
-
-
-func _on_condition_tab_closed() -> void:
-	commit_condition_edits()
-	_condition_tab_id = ""
-	if is_instance_valid(_condition_panel):
-		_condition_panel.hide()
-		if _condition_panel.get_parent() != self:
-			if _condition_panel.get_parent() != null:
-				_condition_panel.reparent(self, false)
-			else:
-				add_child(_condition_panel)
-
-
-func _handle_condition_shortcut(event: InputEventKey) -> bool:
-	if event.keycode == KEY_S:
-		commit_condition_edits()
-		if event.shift_pressed and is_instance_valid(document_host) and document_host.has_method("save_all"):
-			document_host.save_all()
-			return true
-		save_document()
-		return true
-	if event.shift_pressed and event.keycode == KEY_K:
-		validate_document()
-		return true
-	if event.keycode in [KEY_Z, KEY_Y]:
-		_undo_condition(event.keycode == KEY_Y or event.shift_pressed)
-		return true
-	return false
-
-
-func commit_condition_edits() -> void:
-	if is_instance_valid(_condition_panel) and _condition_panel.has_method("commit_pending_edits"):
-		_condition_panel.commit_pending_edits()
-
-
-func set_condition_window_always_on_top(enabled: bool) -> void:
-	_condition_window_pinned = enabled
-	if _uses_dock_host():
-		if not _condition_tab_id.is_empty():
-			var win: Window = document_host.get_sub_editor_window(_condition_tab_id)
-			if is_instance_valid(win) and win.has_method("set_pinned"):
-				win.set_pinned(enabled)
-		return
-	if is_instance_valid(_condition_window):
-		_condition_window.set_pinned(enabled)
-
-
-func hide_condition_window() -> void:
-	commit_condition_edits()
-	if _uses_dock_host() and not _condition_tab_id.is_empty():
-		var tid := _condition_tab_id
-		_condition_tab_id = ""
-		document_host.close_sub_editor_tab(tid, true)
-		if is_instance_valid(_condition_panel):
-			_condition_panel.hide()
-			if _condition_panel.get_parent() != self:
-				if _condition_panel.get_parent() != null:
-					_condition_panel.reparent(self, false)
-				else:
-					add_child(_condition_panel)
-		return
-	if is_instance_valid(_condition_window):
-		_condition_window.hide()
-
-
-func close_condition_window() -> void:
-	commit_condition_edits()
-	if _uses_dock_host() and not _condition_tab_id.is_empty():
-		var tid := _condition_tab_id
-		_condition_tab_id = ""
-		document_host.close_sub_editor_tab(tid, true)
-	if is_instance_valid(_condition_panel):
-		_condition_panel.set_transition(null)
-		_condition_panel.hide()
-		if _uses_dock_host() and _condition_panel.get_parent() != self:
-			if _condition_panel.get_parent() != null:
-				_condition_panel.reparent(self, false)
-			else:
-				add_child(_condition_panel)
-	if is_instance_valid(_condition_window):
-		_condition_window.hide()
-	_condition_edge = null
-	_condition_definition = null
-
-
-func has_condition_window() -> bool:
-	if _uses_dock_host():
-		return not _condition_tab_id.is_empty() and document_host.is_sub_editor_open(_condition_tab_id)
-	return is_instance_valid(_condition_window)
-
-
-func refresh_condition_window(force: bool = false) -> void:
-	if not is_instance_valid(_condition_panel): return
-	if _condition_edge != null and (definition == null or not definition.transitions.has(_condition_edge)):
-		_condition_edge = null
-	if _condition_definition != definition:
-		_condition_definition = definition
-		_condition_panel.set_definition(definition)
-	if _condition_panel.get_transition() != _condition_edge:
-		_condition_panel.set_transition(_condition_edge)
-	else:
-		_condition_panel.refresh(force)
-	_update_condition_window_title()
-
-
-func _update_condition_window_title() -> void:
-	var clean_title := _condition_tab_title()
-	if _uses_dock_host() and not _condition_tab_id.is_empty():
-		document_host.update_sub_editor_tab(_condition_tab_id, clean_title, dirty, clean_title)
-		return
-	if not is_instance_valid(_condition_window): return
-	_condition_window.set_caption(("* " if dirty else "") + clean_title)
-
-
-func _on_condition_window_input(event: InputEvent) -> void:
-	if not event is InputEventKey or not event.pressed or event.echo or not (event.ctrl_pressed or event.meta_pressed): return
-	if event.keycode == KEY_S:
-		commit_condition_edits()
-		save_document()
-	elif event.shift_pressed and event.keycode == KEY_K:
-		validate_document()
-	elif event.keycode in [KEY_Z, KEY_Y]:
-		var focus := _condition_window.gui_get_focus_owner()
-		if focus is LineEdit or focus is TextEdit: return
-		_undo_condition(event.keycode == KEY_Y or event.shift_pressed)
-	else: return
-	_condition_window.set_input_as_handled()
-
-
-func _undo_condition(redo: bool) -> void:
-	if is_instance_valid(document_host):
-		document_host.undo_editor(self, redo)
-	elif history_provider.is_valid():
-		var history: UndoRedo = history_provider.call(definition)
-		if redo:
-			if history.has_redo(): history.redo()
-		elif history.has_undo(): history.undo()
-	elif undo_manager != null:
-		var history := undo_manager.get_history_undo_redo(undo_manager.get_object_history_id(self))
-		if redo:
-			if history.has_redo(): history.redo()
-		elif history.has_undo(): history.undo()
-	refresh_condition_window(true)
 
 
 func _build_runtime_debug_bar(parent: VBoxContainer) -> void:
@@ -3583,7 +3275,7 @@ func _ensure_history_hud() -> void:
 	_history_hud_toggle = Button.new()
 	_history_hud_toggle.focus_mode = Control.FOCUS_NONE
 	_history_hud_toggle.text = "收起"
-	_history_hud_toggle.add_theme_font_size_override("font_size", 10)
+	_history_hud_toggle.add_theme_font_size_override("font_size", WorkspaceTheme.FONT_CAPTION)
 	_history_hud_toggle.add_theme_color_override("font_color", WorkspaceTheme.TEXT_SECONDARY)
 	_history_hud_toggle.add_theme_color_override("font_hover_color", WorkspaceTheme.TEXT)
 	_history_hud_toggle.add_theme_stylebox_override("normal", WorkspaceTheme.surface(WorkspaceTheme.SURFACE, WorkspaceTheme.BORDER_SUBTLE, WorkspaceTheme.RADIUS_SM, Vector2(6, 2)))

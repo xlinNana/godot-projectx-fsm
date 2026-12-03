@@ -11,7 +11,7 @@ const DockTab = preload("res://addons/projectx_fsm/editor/dock/dock_tab.gd")
 const DRAG_THRESHOLD_PX := 6.0
 const HEADER_HEIGHT := 38
 const TAB_MIN_WIDTH := 88.0
-const TAB_MAX_WIDTH := 240.0
+const TAB_MAX_WIDTH := 280.0
 const CLOSE_SIZE := 18.0
 
 const MENU_TEAR_OFF := 1
@@ -81,13 +81,13 @@ class _DockTabPill extends Control:
 		var text_w := 60.0
 		if font != null:
 			text_w = font.get_string_size(title, HORIZONTAL_ALIGNMENT_LEFT, -1.0, font_size).x
-		var extra := 22.0
+		var extra := 11.0 + 8.0 + 2.0
 		if icon != null:
-			extra += 20.0
+			extra += 15.0 + 6.0
 		if dirty:
 			extra += 12.0
 		if closable:
-			extra += 22.0
+			extra += CLOSE_SIZE + 8.0
 		var w := clampf(text_w + extra, TAB_MIN_WIDTH, TAB_MAX_WIDTH)
 		custom_minimum_size = Vector2(w, HEADER_HEIGHT - 4)
 

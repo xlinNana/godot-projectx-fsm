@@ -71,12 +71,21 @@ func _ensure_scene() -> bool:
 	_view.camera = _camera
 	_view.focus_requested.connect(focus_character)
 	_viewport.size_changed.connect(_view.viewport_resized)
+	var tools_margin := MarginContainer.new()
+	tools_margin.name = "PreviewToolsMargin"
+	tools_margin.add_theme_constant_override("margin_left", 8)
+	tools_margin.add_theme_constant_override("margin_right", 8)
+	tools_margin.add_theme_constant_override("margin_top", 2)
+	tools_margin.add_theme_constant_override("margin_bottom", 2)
+	add_child(tools_margin)
 	var tools := HFlowContainer.new()
 	tools.name = "PreviewTools"
 	_tools = tools
-	add_child(tools)
+	tools_margin.add_child(tools)
 	_play_button = Button.new()
 	_play_button.text = "播放 / 暂停"
+	_play_button.focus_mode = Control.FOCUS_NONE
+	_play_button.theme_type_variation = "ToolbarButton"
 	_play_button.pressed.connect(func() -> void: playing = not playing)
 	tools.add_child(_play_button)
 	_focus_button = Button.new()
@@ -112,8 +121,10 @@ func _apply_compact_mode() -> void:
 	if is_instance_valid(_tools) and _tools is HFlowContainer:
 		_tools.add_theme_constant_override("h_separation", 4 if compact_mode else 6)
 		_tools.add_theme_constant_override("v_separation", 2 if compact_mode else 4)
+	if is_instance_valid(_play_button):
+		_play_button.theme_type_variation = "ToolbarButton"
 	if is_instance_valid(_focus_button):
-		_focus_button.theme_type_variation = "ToolbarButton" if compact_mode else ""
+		_focus_button.theme_type_variation = "ToolbarButton"
 		_focus_button.custom_minimum_size.y = 22 if compact_mode else 0
 		if compact_mode:
 			_focus_button.add_theme_font_size_override("font_size", 11)
@@ -121,7 +132,7 @@ func _apply_compact_mode() -> void:
 			_focus_button.remove_theme_font_size_override("font_size")
 	if is_instance_valid(_reset_button):
 		_reset_button.text = "重置" if compact_mode else "重置视角"
-		_reset_button.theme_type_variation = "ToolbarButton" if compact_mode else ""
+		_reset_button.theme_type_variation = "ToolbarButton"
 		_reset_button.custom_minimum_size.y = 22 if compact_mode else 0
 		if compact_mode:
 			_reset_button.add_theme_font_size_override("font_size", 11)
@@ -139,7 +150,7 @@ func _apply_compact_mode() -> void:
 
 func _ensure_compact_tools() -> void:
 	if is_instance_valid(_help) or not is_instance_valid(_label): return
-	var tools := get_node_or_null("PreviewTools")
+	var tools := _tools if is_instance_valid(_tools) else find_child("PreviewTools", true, false)
 	if tools == null: return
 	_help = Label.new()
 	_help.text = "?"

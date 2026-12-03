@@ -209,22 +209,23 @@ func commit_pending_edits() -> void:
 func _ensure_ui() -> void:
 	if is_instance_valid(_rows):
 		return
-	add_theme_constant_override("separation", 10)
+	add_theme_constant_override("separation", 4)
 
 	var toolbar_card := PanelContainer.new()
 	toolbar_card.name = "TransitionConditionToolbarCard"
-	toolbar_card.theme_type_variation = "SurfaceCard"
+	toolbar_card.add_theme_stylebox_override("panel", WorkspaceTheme.surface(WorkspaceTheme.SURFACE, WorkspaceTheme.BORDER_SUBTLE, WorkspaceTheme.RADIUS_MD, Vector2(6, 3)))
 	add_child(toolbar_card)
 
 	var toolbar := HFlowContainer.new()
 	toolbar.name = "TransitionConditionToolbar"
-	toolbar.add_theme_constant_override("h_separation", 8)
-	toolbar.add_theme_constant_override("v_separation", 6)
+	toolbar.add_theme_constant_override("h_separation", 5)
+	toolbar.add_theme_constant_override("v_separation", 3)
 	toolbar_card.add_child(toolbar)
 
 	var section_lbl := Label.new()
 	section_lbl.text = "条件规则"
 	section_lbl.theme_type_variation = "SectionTitle"
+	section_lbl.add_theme_font_size_override("font_size", 11)
 	section_lbl.size_flags_vertical = Control.SIZE_SHRINK_CENTER
 	toolbar.add_child(section_lbl)
 
@@ -233,6 +234,8 @@ func _ensure_ui() -> void:
 	_add_button.text = "＋ 添加条件"
 	_add_button.flat = false
 	_add_button.theme_type_variation = "TimelinePrimaryButton"
+	_add_button.custom_minimum_size.y = 22
+	_add_button.add_theme_font_size_override("font_size", 11)
 	toolbar.add_child(_add_button)
 	_add_menu = _add_button.get_popup()
 	_add_menu.auto_translate_mode = Node.AUTO_TRANSLATE_MODE_DISABLED
@@ -242,6 +245,9 @@ func _ensure_ui() -> void:
 
 	_mode = OptionButton.new()
 	_mode.name = "TransitionConditionMode"
+	_mode.clip_text = true
+	_mode.custom_minimum_size.y = 22
+	_mode.add_theme_font_size_override("font_size", 11)
 	_mode.add_item("全部满足 (AND)", Rules.Mode.ALL)
 	_mode.add_item("任一满足 (ANY)", Rules.Mode.ANY)
 	_mode.tooltip_text = "存在两条及以上条件时，选择全部满足或任一满足。"
@@ -250,18 +256,19 @@ func _ensure_ui() -> void:
 
 	_rows = VBoxContainer.new()
 	_rows.name = "TransitionConditionRows"
-	_rows.add_theme_constant_override("separation", 8)
+	_rows.add_theme_constant_override("separation", 4)
 	_rows.size_flags_horizontal = Control.SIZE_EXPAND_FILL
 	add_child(_rows)
 
 	_empty_panel = PanelContainer.new()
 	_empty_panel.name = "TransitionEmptyHint"
-	_empty_panel.add_theme_stylebox_override("panel", WorkspaceTheme.card_surface(WorkspaceTheme.ROW, WorkspaceTheme.BORDER_SUBTLE, Vector2(14, 12)))
+	_empty_panel.add_theme_stylebox_override("panel", WorkspaceTheme.card_surface(WorkspaceTheme.ROW, WorkspaceTheme.BORDER_SUBTLE, Vector2(8, 6)))
 	add_child(_empty_panel)
 
 	_empty_hint = Label.new()
 	_empty_hint.text = "当前未设置条件（该转换已暂停）。点击上方「＋ 添加条件」添加触发规则。"
 	_empty_hint.theme_type_variation = "TimelineMutedLabel"
+	_empty_hint.add_theme_font_size_override("font_size", 11)
 	_empty_hint.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
 	_empty_panel.add_child(_empty_hint)
 
@@ -458,13 +465,13 @@ func _build_condition_card(
 	var is_group := condition is ConditionGroup
 	var bg := WorkspaceTheme.SURFACE_ELEVATED if (depth % 2 == 1) else WorkspaceTheme.SURFACE
 	var border := Color(WorkspaceTheme.ACCENT.r, WorkspaceTheme.ACCENT.g, WorkspaceTheme.ACCENT.b, 0.45) if is_group else WorkspaceTheme.BORDER_SUBTLE
-	var style := WorkspaceTheme.card_surface(bg, border, Vector2(12, 10))
+	var style := WorkspaceTheme.card_surface(bg, border, Vector2(6, 4))
 	if is_group:
 		style.border_width_left = 3
 	panel.add_theme_stylebox_override("panel", style)
 
 	var body := VBoxContainer.new()
-	body.add_theme_constant_override("separation", 6)
+	body.add_theme_constant_override("separation", 3)
 	body.size_flags_horizontal = Control.SIZE_EXPAND_FILL
 	panel.add_child(body)
 
@@ -509,9 +516,17 @@ func _build_simple_header(parent: VBoxContainer, title_text: String, tint: Color
 func _make_remove_button(callback: Callable) -> Button:
 	var remove := Button.new()
 	remove.name = "RemoveTransitionCondition"
-	remove.text = "移除"
+	remove.text = "×"
+	remove.tooltip_text = "移除此条件"
 	remove.focus_mode = Control.FOCUS_NONE
-	remove.theme_type_variation = "DangerButton"
+	remove.custom_minimum_size = Vector2(22, 22)
+	remove.add_theme_font_size_override("font_size", 12)
+	remove.add_theme_stylebox_override("normal", WorkspaceTheme.surface(Color.TRANSPARENT, Color.TRANSPARENT, WorkspaceTheme.RADIUS_SM, Vector2(2, 0)))
+	remove.add_theme_stylebox_override("hover", WorkspaceTheme.surface(WorkspaceTheme.DANGER_SOFT, WorkspaceTheme.DANGER, WorkspaceTheme.RADIUS_SM, Vector2(2, 0)))
+	remove.add_theme_stylebox_override("pressed", WorkspaceTheme.surface(Color(WorkspaceTheme.DANGER.r, WorkspaceTheme.DANGER.g, WorkspaceTheme.DANGER.b, 0.28), WorkspaceTheme.DANGER, WorkspaceTheme.RADIUS_SM, Vector2(2, 0)))
+	remove.add_theme_color_override("font_color", WorkspaceTheme.MUTED)
+	remove.add_theme_color_override("font_hover_color", WorkspaceTheme.DANGER)
+	remove.add_theme_color_override("font_pressed_color", Color.WHITE)
 	remove.pressed.connect(callback)
 	return remove
 
@@ -522,11 +537,12 @@ func _make_negate_button(condition: Resource) -> Button:
 	button.text = "!"
 	button.toggle_mode = true
 	button.focus_mode = Control.FOCUS_NONE
-	button.custom_minimum_size = Vector2(28, 0)
-	button.add_theme_stylebox_override("normal", WorkspaceTheme.surface(WorkspaceTheme.INPUT_BG, WorkspaceTheme.BORDER_SUBTLE, WorkspaceTheme.RADIUS_SM, Vector2(6, 3)))
-	button.add_theme_stylebox_override("hover", WorkspaceTheme.surface(WorkspaceTheme.SURFACE_HOVER, WorkspaceTheme.DANGER.darkened(0.25), WorkspaceTheme.RADIUS_SM, Vector2(6, 3)))
-	button.add_theme_stylebox_override("pressed", WorkspaceTheme.surface(WorkspaceTheme.DANGER_SOFT, WorkspaceTheme.DANGER, WorkspaceTheme.RADIUS_SM, Vector2(6, 3)))
-	button.add_theme_stylebox_override("hover_pressed", WorkspaceTheme.surface(Color(WorkspaceTheme.DANGER.r, WorkspaceTheme.DANGER.g, WorkspaceTheme.DANGER.b, 0.28), WorkspaceTheme.DANGER.lightened(0.15), WorkspaceTheme.RADIUS_SM, Vector2(6, 3)))
+	button.custom_minimum_size = Vector2(20, 22)
+	button.add_theme_font_size_override("font_size", 11)
+	button.add_theme_stylebox_override("normal", WorkspaceTheme.surface(WorkspaceTheme.INPUT_BG, WorkspaceTheme.BORDER_SUBTLE, WorkspaceTheme.RADIUS_SM, Vector2(2, 1)))
+	button.add_theme_stylebox_override("hover", WorkspaceTheme.surface(WorkspaceTheme.SURFACE_HOVER, WorkspaceTheme.DANGER.darkened(0.25), WorkspaceTheme.RADIUS_SM, Vector2(2, 1)))
+	button.add_theme_stylebox_override("pressed", WorkspaceTheme.surface(WorkspaceTheme.DANGER_SOFT, WorkspaceTheme.DANGER, WorkspaceTheme.RADIUS_SM, Vector2(2, 1)))
+	button.add_theme_stylebox_override("hover_pressed", WorkspaceTheme.surface(Color(WorkspaceTheme.DANGER.r, WorkspaceTheme.DANGER.g, WorkspaceTheme.DANGER.b, 0.28), WorkspaceTheme.DANGER.lightened(0.15), WorkspaceTheme.RADIUS_SM, Vector2(2, 1)))
 	button.add_theme_color_override("font_color", WorkspaceTheme.MUTED)
 	button.add_theme_color_override("font_hover_color", WorkspaceTheme.TEXT)
 	button.add_theme_color_override("font_pressed_color", WorkspaceTheme.DANGER.lightened(0.18))
@@ -535,6 +551,22 @@ func _make_negate_button(condition: Resource) -> Button:
 		if _syncing_controls: return
 		_commit_condition_edit(condition, {"negated": pressed}, "切换条件取反"))
 	return button
+
+
+func _make_prefix_label(text: String, tip: String) -> Label:
+	var lbl := Label.new()
+	lbl.text = text
+	lbl.tooltip_text = tip
+	lbl.mouse_filter = Control.MOUSE_FILTER_PASS
+	lbl.theme_type_variation = "TimelineMutedLabel"
+	lbl.add_theme_font_size_override("font_size", 11)
+	lbl.size_flags_vertical = Control.SIZE_SHRINK_CENTER
+	return lbl
+
+
+func _apply_compact_control(control: Control) -> void:
+	control.custom_minimum_size.y = 22
+	control.add_theme_font_size_override("font_size", 11)
 
 
 func _sync_negate_button(button: Button, negated: bool, title: Label = null, base_title: String = "") -> void:
@@ -560,62 +592,49 @@ func _build_rule_row(
 	known_events: Array[StringName]
 ) -> void:
 	var kind_name: String = RULE_NAMES[rule.kind] if rule.kind in range(RULE_NAMES.size()) else "未知条件"
-	var header := HBoxContainer.new()
-	header.add_theme_constant_override("separation", 8)
-	body.add_child(header)
+	var row := HBoxContainer.new()
+	row.add_theme_constant_override("separation", 4)
+	row.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	body.add_child(row)
 
 	var negate_btn := _make_negate_button(rule)
-	header.add_child(negate_btn)
-
-	var title := Label.new()
-	title.text = kind_name
-	title.theme_type_variation = "TimelineTitle"
-	title.size_flags_horizontal = Control.SIZE_EXPAND_FILL
-	title.text_overrun_behavior = TextServer.OVERRUN_TRIM_ELLIPSIS
-	header.add_child(title)
-
-	_bindings.append({
-		"kind": "negate",
-		"condition": rule,
-		"button": negate_btn,
-		"title": title,
-		"base_title": kind_name,
-	})
-
-	if rule.kind == Rule.Kind.ACTION_COMPLETED:
-		var hint := Label.new()
-		hint.text = "当前动作播放完毕时触发"
-		hint.theme_type_variation = "TimelineMutedLabel"
-		header.add_child(hint)
-	elif rule.kind == Rule.Kind.CONTINUOUS:
-		var hint := Label.new()
-		hint.text = "每帧持续检查"
-		hint.theme_type_variation = "TimelineMutedLabel"
-		header.add_child(hint)
-	elif rule.kind == Rule.Kind.ON_GROUND:
-		var hint := Label.new()
-		hint.text = "当前单位位于可站立的地面或平台上时满足"
-		hint.theme_type_variation = "TimelineMutedLabel"
-		header.add_child(hint)
-	elif rule.kind == Rule.Kind.ACTION_PHASE:
-		var hint := Label.new()
-		hint.text = "命中任一勾选阶段时满足"
-		hint.theme_type_variation = "TimelineMutedLabel"
-		header.add_child(hint)
-
-	header.add_child(_make_remove_button(remove_callback))
+	row.add_child(negate_btn)
 
 	match rule.kind:
+		Rule.Kind.ACTION_COMPLETED, Rule.Kind.CONTINUOUS, Rule.Kind.ON_GROUND:
+			var title := Label.new()
+			title.text = kind_name
+			title.theme_type_variation = "TimelineTitle"
+			title.add_theme_font_size_override("font_size", 12)
+			title.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+			title.text_overrun_behavior = TextServer.OVERRUN_TRIM_ELLIPSIS
+			title.mouse_filter = Control.MOUSE_FILTER_PASS
+			if rule.kind == Rule.Kind.ACTION_COMPLETED:
+				title.tooltip_text = "当前动作播放完毕时触发"
+			elif rule.kind == Rule.Kind.CONTINUOUS:
+				title.tooltip_text = "每帧持续检查"
+			else:
+				title.tooltip_text = "当前单位位于可站立的地面或平台上时满足"
+			row.add_child(title)
+			_bindings.append({
+				"kind": "negate",
+				"condition": rule,
+				"button": negate_btn,
+				"title": title,
+				"base_title": kind_name,
+			})
+			row.add_child(_make_remove_button(remove_callback))
+
 		Rule.Kind.EVENT:
-			var row := HBoxContainer.new()
-			row.add_theme_constant_override("separation", 6)
-			body.add_child(row)
+			var prefix := _make_prefix_label("事件", "收到事件：收到此事件名时满足条件。")
+			row.add_child(prefix)
 
 			var input := LineEdit.new()
 			input.name = "TransitionEventName"
-			input.placeholder_text = "输入事件名称（如 attack / hit）"
+			input.placeholder_text = "事件名"
 			input.tooltip_text = "收到此事件名时满足条件。"
 			input.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+			_apply_compact_control(input)
 			input.text_submitted.connect(func(value: String) -> void:
 				_commit_condition_edit(rule, {"event_name": StringName(value)}, "修改事件名称"))
 			input.focus_exited.connect(func() -> void:
@@ -625,8 +644,10 @@ func _build_rule_row(
 			if not known_events.is_empty():
 				var pick := MenuButton.new()
 				pick.name = "TransitionEventSuggestions"
-				pick.text = "已有事件 ▾"
+				pick.text = "▾"
 				pick.flat = false
+				pick.custom_minimum_size = Vector2(24, 22)
+				pick.add_theme_font_size_override("font_size", 11)
 				pick.tooltip_text = "快速选择当前 FSM 动作中配置的事件名称。"
 				var popup := pick.get_popup()
 				popup.auto_translate_mode = Node.AUTO_TRANSLATE_MODE_DISABLED
@@ -637,12 +658,19 @@ func _build_rule_row(
 						_commit_condition_edit(rule, {"event_name": known_events[idx]}, "选择事件名称"))
 				row.add_child(pick)
 
+			row.add_child(_make_remove_button(remove_callback))
+			_bindings.append({"kind": "negate", "condition": rule, "button": negate_btn, "title": prefix, "base_title": ""})
 			_bindings.append({"kind": "rule_event", "condition": rule, "input": input})
 
 		Rule.Kind.SYSTEM_STATE:
+			var prefix := _make_prefix_label("状态", "系统状态生效时：此系统状态生效期间满足条件。")
+			row.add_child(prefix)
+
 			var choice := OptionButton.new()
 			choice.name = "TransitionSystemState"
 			choice.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+			choice.clip_text = true
+			_apply_compact_control(choice)
 			var state_names := SystemState.state_names()
 			for i in range(state_names.size()):
 				choice.add_item(state_names[i], i)
@@ -650,15 +678,18 @@ func _build_rule_row(
 				if _syncing_controls: return
 				var state_id := choice.get_item_id(index)
 				_commit_condition_edit(rule, {"required_state": state_id}, "修改跳转所需系统状态"))
-			body.add_child(choice)
+			row.add_child(choice)
+			row.add_child(_make_remove_button(remove_callback))
+			_bindings.append({"kind": "negate", "condition": rule, "button": negate_btn, "title": prefix, "base_title": ""})
 			_bindings.append({"kind": "rule_system_state", "condition": rule, "choice": choice})
 
 		Rule.Kind.ACTION_PHASE:
 			var phase_row := HFlowContainer.new()
 			phase_row.name = "TransitionActionPhases"
-			phase_row.add_theme_constant_override("h_separation", 6)
-			phase_row.add_theme_constant_override("v_separation", 6)
-			body.add_child(phase_row)
+			phase_row.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+			phase_row.add_theme_constant_override("h_separation", 4)
+			phase_row.add_theme_constant_override("v_separation", 3)
+			row.add_child(phase_row)
 
 			var phase_buttons: Dictionary = {}
 			for phase in SystemState.action_phase_states():
@@ -667,11 +698,13 @@ func _build_rule_row(
 				btn.text = SystemState.state_name(phase)
 				btn.toggle_mode = true
 				btn.focus_mode = Control.FOCUS_NONE
-				btn.tooltip_text = SystemState.state_description(phase)
-				btn.add_theme_stylebox_override("normal", WorkspaceTheme.surface(WorkspaceTheme.INPUT_BG, WorkspaceTheme.BORDER_SUBTLE, WorkspaceTheme.RADIUS_SM, Vector2(10, 4)))
-				btn.add_theme_stylebox_override("hover", WorkspaceTheme.surface(WorkspaceTheme.SURFACE_HOVER, WorkspaceTheme.SAGE.darkened(0.2), WorkspaceTheme.RADIUS_SM, Vector2(10, 4)))
-				btn.add_theme_stylebox_override("pressed", WorkspaceTheme.surface(WorkspaceTheme.STATE_FILL, WorkspaceTheme.SAGE, WorkspaceTheme.RADIUS_SM, Vector2(10, 4)))
-				btn.add_theme_stylebox_override("hover_pressed", WorkspaceTheme.surface(WorkspaceTheme.STATE_FILL.lightened(0.1), WorkspaceTheme.SAGE.lightened(0.15), WorkspaceTheme.RADIUS_SM, Vector2(10, 4)))
+				btn.custom_minimum_size.y = 22
+				btn.add_theme_font_size_override("font_size", 11)
+				btn.tooltip_text = "动作阶段生效时 · " + SystemState.state_description(phase)
+				btn.add_theme_stylebox_override("normal", WorkspaceTheme.surface(WorkspaceTheme.INPUT_BG, WorkspaceTheme.BORDER_SUBTLE, WorkspaceTheme.RADIUS_SM, Vector2(6, 2)))
+				btn.add_theme_stylebox_override("hover", WorkspaceTheme.surface(WorkspaceTheme.SURFACE_HOVER, WorkspaceTheme.SAGE.darkened(0.2), WorkspaceTheme.RADIUS_SM, Vector2(6, 2)))
+				btn.add_theme_stylebox_override("pressed", WorkspaceTheme.surface(WorkspaceTheme.STATE_FILL, WorkspaceTheme.SAGE, WorkspaceTheme.RADIUS_SM, Vector2(6, 2)))
+				btn.add_theme_stylebox_override("hover_pressed", WorkspaceTheme.surface(WorkspaceTheme.STATE_FILL.lightened(0.1), WorkspaceTheme.SAGE.lightened(0.15), WorkspaceTheme.RADIUS_SM, Vector2(6, 2)))
 				btn.add_theme_color_override("font_color", WorkspaceTheme.MUTED)
 				btn.add_theme_color_override("font_hover_color", WorkspaceTheme.TEXT)
 				btn.add_theme_color_override("font_pressed_color", WorkspaceTheme.TEXT)
@@ -689,13 +722,17 @@ func _build_rule_row(
 				phase_row.add_child(btn)
 				phase_buttons[phase] = btn
 
+			row.add_child(_make_remove_button(remove_callback))
+
 			var empty_hint := Label.new()
 			empty_hint.name = "ActionPhaseEmptyHint"
 			empty_hint.text = "请至少选择一个动作阶段。"
+			empty_hint.add_theme_font_size_override("font_size", 11)
 			empty_hint.add_theme_color_override("font_color", WorkspaceTheme.CONFLICT)
 			empty_hint.visible = false
 			body.add_child(empty_hint)
 
+			_bindings.append({"kind": "negate", "condition": rule, "button": negate_btn, "title": null, "base_title": ""})
 			_bindings.append({
 				"kind": "rule_action_phase",
 				"condition": rule,
@@ -704,20 +741,20 @@ func _build_rule_row(
 			})
 
 		Rule.Kind.ACTION_TAG:
-			var row := HBoxContainer.new()
-			row.add_theme_constant_override("separation", 6)
-			body.add_child(row)
+			var prefix := _make_prefix_label("TAG", "存在TAG时：当该 TAG 处于生效状态时满足条件。")
+			row.add_child(prefix)
 
 			var tags_available := TagBridge.is_available()
 			var picker := OptionButton.new()
 			picker.name = "TransitionTagPicker"
 			picker.size_flags_horizontal = Control.SIZE_EXPAND_FILL
 			picker.clip_text = true
+			_apply_compact_control(picker)
 			picker.disabled = not tags_available
 			picker.tooltip_text = "选择目标 TAG；当该 TAG 处于生效状态时满足条件。" if tags_available else "需安装并启用 ProjectX Tags 插件后才能选择 TAG。"
-			var placeholder := "请选择 TAG…" if not managed_tags.is_empty() else "尚未配置 TAG（点击右侧「Tag 管理」添加）"
+			var placeholder := "请选择 TAG…" if not managed_tags.is_empty() else "尚未配置 TAG"
 			if not tags_available:
-				placeholder = "ProjectX Tags 插件未启用"
+				placeholder = "Tag 插件未启用"
 			picker.add_item(placeholder, PICKER_PLACEHOLDER_ID)
 			picker.set_item_disabled(0, true)
 			var tag_ids: Array[StringName] = []
@@ -738,15 +775,18 @@ func _build_rule_row(
 
 			var open_btn := Button.new()
 			open_btn.name = "OpenTagManager"
-			open_btn.text = "Tag 管理"
+			open_btn.text = "管理"
 			open_btn.focus_mode = Control.FOCUS_NONE
 			open_btn.theme_type_variation = "ToolbarButton"
+			_apply_compact_control(open_btn)
 			open_btn.tooltip_text = "打开 Tag 管理窗口，新增、重命名或管理项目 TAG。"
 			var open_cb: Variant = Engine.get_meta(&"projectx_tags_open_manager") if Engine.has_meta(&"projectx_tags_open_manager") else Callable()
 			open_btn.disabled = not (tags_available and open_cb is Callable and (open_cb as Callable).is_valid())
 			open_btn.pressed.connect(func() -> void: TagBridge.open_manager())
 			row.add_child(open_btn)
+			row.add_child(_make_remove_button(remove_callback))
 
+			_bindings.append({"kind": "negate", "condition": rule, "button": negate_btn, "title": prefix, "base_title": ""})
 			_bindings.append({
 				"kind": "rule_tag",
 				"condition": rule,
@@ -756,14 +796,14 @@ func _build_rule_row(
 			})
 
 		Rule.Kind.INPUT_PRESSED:
-			var row := HBoxContainer.new()
-			row.add_theme_constant_override("separation", 6)
-			body.add_child(row)
+			var prefix := _make_prefix_label("按键", "检测按键按下：按下此逻辑按键（或命中预输入）时满足。")
+			row.add_child(prefix)
 
 			var picker := OptionButton.new()
 			picker.name = "TransitionInputActionPicker"
 			picker.size_flags_horizontal = Control.SIZE_EXPAND_FILL
 			picker.clip_text = true
+			_apply_compact_control(picker)
 			picker.tooltip_text = "选择按下此逻辑按键（或命中预输入记录的最后按键）时满足条件；具体物理按键可在按键映射表中配置。"
 			var action_ids: Array[StringName] = []
 			for i in range(input_actions.size()):
@@ -781,9 +821,10 @@ func _build_rule_row(
 
 			var open_btn := Button.new()
 			open_btn.name = "OpenInputMapEditor"
-			open_btn.text = "按键映射表"
+			open_btn.text = "映射"
 			open_btn.focus_mode = Control.FOCUS_NONE
 			open_btn.theme_type_variation = "ToolbarButton"
+			_apply_compact_control(open_btn)
 			open_btn.tooltip_text = "打开按键映射表窗口，配置各逻辑按键对应的键盘、鼠标或手柄输入。"
 			var open_cb: Variant = Engine.get_meta(&"projectx_input_map_open_editor") if Engine.has_meta(&"projectx_input_map_open_editor") else Callable()
 			open_btn.disabled = not (open_cb is Callable and (open_cb as Callable).is_valid())
@@ -793,7 +834,9 @@ func _build_rule_row(
 					if cb is Callable and (cb as Callable).is_valid():
 						(cb as Callable).call())
 			row.add_child(open_btn)
+			row.add_child(_make_remove_button(remove_callback))
 
+			_bindings.append({"kind": "negate", "condition": rule, "button": negate_btn, "title": prefix, "base_title": ""})
 			_bindings.append({
 				"kind": "rule_input_action",
 				"condition": rule,
@@ -802,13 +845,13 @@ func _build_rule_row(
 			})
 
 		Rule.Kind.GROUND_DISTANCE:
-			var row := HBoxContainer.new()
-			row.add_theme_constant_override("separation", 6)
-			body.add_child(row)
+			var prefix := _make_prefix_label("距地", "距离地面高度（米）：比较当前单位脚底到下方可站立地面/平台的垂直高度。")
+			row.add_child(prefix)
 
 			var op_picker := OptionButton.new()
 			op_picker.name = "TransitionGroundDistanceOperator"
-			op_picker.custom_minimum_size.x = 74
+			op_picker.custom_minimum_size.x = 48
+			_apply_compact_control(op_picker)
 			op_picker.tooltip_text = "选择当前单位距离下方可站立地面/平台的高度比较方式。"
 			for op in [
 				Rule.CompareOperator.EQUAL,
@@ -829,7 +872,8 @@ func _build_rule_row(
 			var spin := SpinBox.new()
 			spin.name = "TransitionGroundDistanceValue"
 			spin.size_flags_horizontal = Control.SIZE_EXPAND_FILL
-			spin.custom_minimum_size.x = 108
+			spin.custom_minimum_size.x = 58
+			_apply_compact_control(spin)
 			spin.min_value = 0.0
 			spin.max_value = 10000.0
 			spin.step = 0.05
@@ -843,10 +887,13 @@ func _build_rule_row(
 			row.add_child(spin)
 
 			var unit := Label.new()
-			unit.text = "米"
+			unit.text = "m"
 			unit.theme_type_variation = "TimelineMutedLabel"
+			unit.add_theme_font_size_override("font_size", 11)
 			row.add_child(unit)
+			row.add_child(_make_remove_button(remove_callback))
 
+			_bindings.append({"kind": "negate", "condition": rule, "button": negate_btn, "title": prefix, "base_title": ""})
 			_bindings.append({
 				"kind": "rule_ground_distance",
 				"condition": rule,
@@ -855,16 +902,20 @@ func _build_rule_row(
 			})
 
 		Rule.Kind.PLAYBACK_DURATION:
-			var row := HBoxContainer.new()
-			row.add_theme_constant_override("separation", 6)
-			body.add_child(row)
+			var prefix := _make_prefix_label("时长", "动画播放时长：按百分比或实际秒数比较。")
+			row.add_child(prefix)
 
 			var mode_picker := OptionButton.new()
 			mode_picker.name = "TransitionPlaybackDurationMode"
-			mode_picker.custom_minimum_size.x = 136
+			mode_picker.size_flags_horizontal = Control.SIZE_FILL
+			mode_picker.custom_minimum_size.x = 64
+			mode_picker.clip_text = true
+			_apply_compact_control(mode_picker)
 			mode_picker.tooltip_text = "非循环动画建议使用百分比模式（0~1，如 0.3 表示 30%）；循环动画建议使用实际时间模式（秒）。"
-			mode_picker.add_item("百分比（非循环）", Rule.PlaybackDurationMode.PERCENTAGE)
-			mode_picker.add_item("实际时间（循环）", Rule.PlaybackDurationMode.SECONDS)
+			mode_picker.add_item("百分比", Rule.PlaybackDurationMode.PERCENTAGE)
+			mode_picker.set_item_tooltip(0, "非循环动画建议使用百分比模式（0~1，如 0.3 表示 30%）")
+			mode_picker.add_item("秒数", Rule.PlaybackDurationMode.SECONDS)
+			mode_picker.set_item_tooltip(1, "循环动画建议使用实际时间模式（秒）")
 			mode_picker.item_selected.connect(func(index: int) -> void:
 				if _syncing_controls: return
 				var next_mode := mode_picker.get_item_id(index)
@@ -876,7 +927,8 @@ func _build_rule_row(
 
 			var op_picker := OptionButton.new()
 			op_picker.name = "TransitionPlaybackDurationOperator"
-			op_picker.custom_minimum_size.x = 68
+			op_picker.custom_minimum_size.x = 52
+			_apply_compact_control(op_picker)
 			op_picker.tooltip_text = "选择当前动画播放时长与目标参数的比较方式。"
 			for op in [
 				Rule.CompareOperator.EQUAL,
@@ -897,7 +949,8 @@ func _build_rule_row(
 			var spin := SpinBox.new()
 			spin.name = "TransitionPlaybackDurationValue"
 			spin.size_flags_horizontal = Control.SIZE_EXPAND_FILL
-			spin.custom_minimum_size.x = 96
+			spin.custom_minimum_size.x = 68
+			_apply_compact_control(spin)
 			spin.min_value = 0.0
 			spin.max_value = 1.0
 			spin.step = 0.01
@@ -913,15 +966,19 @@ func _build_rule_row(
 			var unit := Label.new()
 			unit.name = "TransitionPlaybackDurationUnit"
 			unit.theme_type_variation = "TimelineMutedLabel"
+			unit.add_theme_font_size_override("font_size", 11)
 			row.add_child(unit)
+			row.add_child(_make_remove_button(remove_callback))
 
 			var mismatch_hint := Label.new()
 			mismatch_hint.name = "TransitionPlaybackDurationHint"
 			mismatch_hint.theme_type_variation = "TimelineMutedLabel"
+			mismatch_hint.add_theme_font_size_override("font_size", 11)
 			mismatch_hint.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
 			mismatch_hint.visible = false
 			body.add_child(mismatch_hint)
 
+			_bindings.append({"kind": "negate", "condition": rule, "button": negate_btn, "title": prefix, "base_title": ""})
 			_bindings.append({
 				"kind": "rule_playback_duration",
 				"condition": rule,
@@ -940,29 +997,13 @@ func _build_value_row(
 	bb_entries: Array[Dictionary],
 	managed_tags: Array[Dictionary]
 ) -> void:
-	var header := HBoxContainer.new()
-	header.add_theme_constant_override("separation", 6)
-	body.add_child(header)
-
-	var negate_btn := _make_negate_button(vc)
-	header.add_child(negate_btn)
-
-	var title := Label.new()
-	title.theme_type_variation = "TimelineTitle"
-	title.size_flags_horizontal = Control.SIZE_EXPAND_FILL
-	title.text_overrun_behavior = TextServer.OVERRUN_TRIM_ELLIPSIS
-	header.add_child(title)
-
-	var type_badge := Label.new()
-	type_badge.theme_type_variation = "TimelineMutedLabel"
-	header.add_child(type_badge)
-
-	header.add_child(_make_remove_button(remove_callback))
-
 	var primary_row := HBoxContainer.new()
-	primary_row.add_theme_constant_override("separation", 6)
+	primary_row.add_theme_constant_override("separation", 4)
 	primary_row.size_flags_horizontal = Control.SIZE_EXPAND_FILL
 	body.add_child(primary_row)
+
+	var negate_btn := _make_negate_button(vc)
+	primary_row.add_child(negate_btn)
 
 	var field_picker: OptionButton = null
 	var tag_picker: OptionButton = null
@@ -978,8 +1019,9 @@ func _build_value_row(
 		field_picker = OptionButton.new()
 		field_picker.name = "ValueConditionFieldPicker"
 		field_picker.size_flags_horizontal = Control.SIZE_EXPAND_FILL
-		field_picker.size_flags_stretch_ratio = 1.6
+		field_picker.size_flags_stretch_ratio = 1.4
 		field_picker.clip_text = true
+		_apply_compact_control(field_picker)
 		field_picker.add_item("选择黑板参数…", PICKER_PLACEHOLDER_ID)
 		field_picker.set_item_disabled(0, true)
 		for i in range(bb_entries.size()):
@@ -991,13 +1033,14 @@ func _build_value_row(
 		primary_row.add_child(field_picker)
 
 		custom_row = HBoxContainer.new()
-		custom_row.add_theme_constant_override("separation", 6)
+		custom_row.add_theme_constant_override("separation", 4)
 		body.add_child(custom_row)
 
 		custom_key_input = LineEdit.new()
 		custom_key_input.name = "ValueConditionCustomKey"
-		custom_key_input.placeholder_text = "输入参数键名（如 move_speed）"
+		custom_key_input.placeholder_text = "参数键名（如 move_speed）"
 		custom_key_input.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+		_apply_compact_control(custom_key_input)
 		custom_key_input.text_submitted.connect(func(value: String) -> void:
 			_commit_parameter_key(vc, value, bb_entries))
 		custom_key_input.focus_exited.connect(func() -> void:
@@ -1009,13 +1052,14 @@ func _build_value_row(
 
 		mismatch_row = HBoxContainer.new()
 		mismatch_row.name = "ValueConditionTypeMismatch"
-		mismatch_row.add_theme_constant_override("separation", 8)
+		mismatch_row.add_theme_constant_override("separation", 6)
 		mismatch_row.visible = false
 		body.add_child(mismatch_row)
 
 		mismatch_label = Label.new()
 		mismatch_label.size_flags_horizontal = Control.SIZE_EXPAND_FILL
 		mismatch_label.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
+		mismatch_label.add_theme_font_size_override("font_size", 11)
 		mismatch_label.add_theme_color_override("font_color", WorkspaceTheme.CONFLICT)
 		mismatch_row.add_child(mismatch_label)
 
@@ -1023,6 +1067,7 @@ func _build_value_row(
 		mismatch_fix_btn.name = "SyncBlackboardTypeButton"
 		mismatch_fix_btn.focus_mode = Control.FOCUS_NONE
 		mismatch_fix_btn.theme_type_variation = "TimelinePrimaryButton"
+		_apply_compact_control(mismatch_fix_btn)
 		mismatch_fix_btn.pressed.connect(func() -> void:
 			_sync_condition_to_blackboard_type(vc, bb_entries))
 		mismatch_row.add_child(mismatch_fix_btn)
@@ -1050,7 +1095,7 @@ func _build_value_row(
 		custom_key_input.name = "ValueConditionCustomKey"
 		custom_key_input.placeholder_text = "事件参数键名"
 		custom_key_input.size_flags_horizontal = Control.SIZE_EXPAND_FILL
-		custom_key_input.size_flags_stretch_ratio = 1.4
+		_apply_compact_control(custom_key_input)
 		custom_key_input.text_submitted.connect(func(value: String) -> void:
 			_commit_condition_edit(vc, {"key": StringName(value)}, "修改事件参数键名"))
 		custom_key_input.focus_exited.connect(func() -> void:
@@ -1065,8 +1110,9 @@ func _build_value_row(
 			tag_picker = OptionButton.new()
 			tag_picker.name = "TransitionTagPicker"
 			tag_picker.size_flags_horizontal = Control.SIZE_EXPAND_FILL
-			tag_picker.size_flags_stretch_ratio = 1.5
+			tag_picker.size_flags_stretch_ratio = 1.4
 			tag_picker.clip_text = true
+			_apply_compact_control(tag_picker)
 			tag_picker.add_item("请选择 Tag…", PICKER_PLACEHOLDER_ID)
 			tag_picker.set_item_disabled(0, true)
 			for i in range(managed_tags.size()):
@@ -1081,12 +1127,14 @@ func _build_value_row(
 			primary_row.add_child(tag_picker)
 
 			custom_row = HBoxContainer.new()
+			custom_row.add_theme_constant_override("separation", 4)
 			body.add_child(custom_row)
 
 		custom_key_input = LineEdit.new()
 		custom_key_input.name = "ValueConditionCustomKey"
 		custom_key_input.placeholder_text = "输入动作标签名"
 		custom_key_input.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+		_apply_compact_control(custom_key_input)
 		custom_key_input.text_submitted.connect(func(value: String) -> void:
 			_commit_condition_edit(vc, {"key": StringName(value)}, "修改动作标签名"))
 		custom_key_input.focus_exited.connect(func() -> void:
@@ -1094,7 +1142,6 @@ func _build_value_row(
 		if custom_row != null:
 			custom_row.add_child(custom_key_input)
 		else:
-			custom_key_input.size_flags_stretch_ratio = 1.5
 			primary_row.add_child(custom_key_input)
 
 		if tag_picker != null:
@@ -1112,7 +1159,8 @@ func _build_value_row(
 
 	var op_picker := OptionButton.new()
 	op_picker.name = "ValueConditionOperator"
-	op_picker.custom_minimum_size.x = 74
+	op_picker.custom_minimum_size.x = 54
+	_apply_compact_control(op_picker)
 	var valid_ops := _valid_operators_for(vc.source, vc.value_type)
 	for op in valid_ops:
 		op_picker.add_item(OPERATOR_LABELS[op], op)
@@ -1120,7 +1168,10 @@ func _build_value_row(
 	primary_row.add_child(op_picker)
 
 	var value_control: Control = _make_typed_value_control(vc)
+	value_control.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	value_control.size_flags_stretch_ratio = 1.0
 	primary_row.add_child(value_control)
+	primary_row.add_child(_make_remove_button(remove_callback))
 
 	op_picker.item_selected.connect(func(index: int) -> void:
 		if _syncing_controls: return
@@ -1134,8 +1185,8 @@ func _build_value_row(
 		"kind": "value",
 		"condition": vc,
 		"negate_button": negate_btn,
-		"title": title,
-		"type_badge": type_badge,
+		"title": null,
+		"type_badge": null,
 		"field_picker": field_picker,
 		"tag_picker": tag_picker,
 		"tag_ids": tag_ids,
@@ -1181,7 +1232,8 @@ func _sync_condition_to_blackboard_type(vc: ValueCondition, bb_entries: Array[Di
 func _make_value_type_picker(vc: ValueCondition) -> OptionButton:
 	var picker := OptionButton.new()
 	picker.name = "ValueConditionType"
-	picker.custom_minimum_size.x = 76
+	picker.custom_minimum_size.x = 58
+	_apply_compact_control(picker)
 	for i in range(VALUE_TYPE_NAMES.size()):
 		picker.add_item(VALUE_TYPE_NAMES[i], i)
 	picker.item_selected.connect(func(index: int) -> void:
@@ -1201,7 +1253,10 @@ func _make_typed_value_control(vc: ValueCondition) -> Control:
 		ValueCondition.ValueType.BOOL:
 			var choice := OptionButton.new()
 			choice.name = "ValueConditionBool"
-			choice.custom_minimum_size.x = 96
+			choice.custom_minimum_size.x = 68
+			choice.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+			choice.clip_text = true
+			_apply_compact_control(choice)
 			choice.add_item("真 (true)", 1)
 			choice.add_item("假 (false)", 0)
 			choice.item_selected.connect(func(index: int) -> void:
@@ -1213,7 +1268,9 @@ func _make_typed_value_control(vc: ValueCondition) -> Control:
 		ValueCondition.ValueType.INT:
 			var spin := SpinBox.new()
 			spin.name = "ValueConditionInt"
-			spin.custom_minimum_size.x = 104
+			spin.custom_minimum_size.x = 68
+			spin.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+			_apply_compact_control(spin)
 			spin.min_value = -1000000.0
 			spin.max_value = 1000000.0
 			spin.step = 1.0
@@ -1228,7 +1285,9 @@ func _make_typed_value_control(vc: ValueCondition) -> Control:
 		ValueCondition.ValueType.FLOAT:
 			var spin := SpinBox.new()
 			spin.name = "ValueConditionFloat"
-			spin.custom_minimum_size.x = 108
+			spin.custom_minimum_size.x = 68
+			spin.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+			_apply_compact_control(spin)
 			spin.min_value = -1000000.0
 			spin.max_value = 1000000.0
 			spin.step = 0.01
@@ -1244,8 +1303,9 @@ func _make_typed_value_control(vc: ValueCondition) -> Control:
 			var input := LineEdit.new()
 			input.name = "ValueConditionString"
 			input.placeholder_text = "输入比较文本"
-			input.custom_minimum_size.x = 112
+			input.custom_minimum_size.x = 68
 			input.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+			_apply_compact_control(input)
 			input.text_submitted.connect(func(value: String) -> void:
 				_commit_condition_edit(vc, {"string_value": value}, "修改文本比较值"))
 			input.focus_exited.connect(func() -> void:
@@ -1265,7 +1325,7 @@ func _build_group_row(
 	ancestors: Dictionary
 ) -> void:
 	var header := HBoxContainer.new()
-	header.add_theme_constant_override("separation", 6)
+	header.add_theme_constant_override("separation", 4)
 	body.add_child(header)
 
 	var negate_btn := _make_negate_button(group)
@@ -1273,6 +1333,8 @@ func _build_group_row(
 
 	var mode_picker := OptionButton.new()
 	mode_picker.name = "ConditionGroupMode"
+	mode_picker.clip_text = true
+	_apply_compact_control(mode_picker)
 	mode_picker.add_item("全部满足 (ALL)", ConditionGroup.Mode.ALL)
 	mode_picker.add_item("任一满足 (ANY)", ConditionGroup.Mode.ANY)
 	mode_picker.add_item("取反 (NOT)", ConditionGroup.Mode.NOT)
@@ -1294,16 +1356,17 @@ func _build_group_row(
 
 	var hint_label := Label.new()
 	hint_label.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
+	hint_label.add_theme_font_size_override("font_size", 11)
 	hint_label.visible = false
 	body.add_child(hint_label)
 
 	if not group.children.is_empty():
 		var indent := MarginContainer.new()
-		indent.add_theme_constant_override("margin_left", 14)
+		indent.add_theme_constant_override("margin_left", 8)
 		body.add_child(indent)
 
 		var children_box := VBoxContainer.new()
-		children_box.add_theme_constant_override("separation", 6)
+		children_box.add_theme_constant_override("separation", 4)
 		children_box.size_flags_horizontal = Control.SIZE_EXPAND_FILL
 		indent.add_child(children_box)
 
@@ -1570,8 +1633,9 @@ func _sync_value_binding(binding: Dictionary, force: bool, bb_entries: Array[Dic
 		if has_schema_mismatch:
 			var expected_type := int(matched_bb_entry.value_type)
 			var expected_name: String = VALUE_TYPE_NAMES[expected_type] if expected_type in range(VALUE_TYPE_NAMES.size()) else ""
-			type_badge.text = "%s ≠ 黑板 %s" % [current_type_name, expected_name]
-			type_badge.add_theme_color_override("font_color", WorkspaceTheme.CONFLICT)
+			if is_instance_valid(type_badge):
+				type_badge.text = "%s ≠ 黑板 %s" % [current_type_name, expected_name]
+				type_badge.add_theme_color_override("font_color", WorkspaceTheme.CONFLICT)
 			if is_instance_valid(mismatch_row):
 				mismatch_row.visible = true
 			if is_instance_valid(mismatch_label):
@@ -1584,15 +1648,18 @@ func _sync_value_binding(binding: Dictionary, force: bool, bb_entries: Array[Dic
 			if is_instance_valid(mismatch_fix_btn):
 				mismatch_fix_btn.text = "同步为 %s" % expected_name
 		else:
-			type_badge.text = current_type_name
-			type_badge.remove_theme_color_override("font_color")
+			if is_instance_valid(type_badge):
+				type_badge.text = current_type_name
+				type_badge.remove_theme_color_override("font_color")
 			if is_instance_valid(mismatch_row):
 				mismatch_row.visible = false
-		type_badge.visible = not type_badge.text.is_empty()
+		if is_instance_valid(type_badge):
+			type_badge.visible = not type_badge.text.is_empty()
 	elif vc.source == ValueCondition.Source.EVENT_PAYLOAD:
 		base_title = "事件参数判断" if vc.key.is_empty() else "事件参数 · %s" % vc.key
-		type_badge.remove_theme_color_override("font_color")
-		type_badge.visible = false
+		if is_instance_valid(type_badge):
+			type_badge.remove_theme_color_override("font_color")
+			type_badge.visible = false
 		if is_instance_valid(mismatch_row):
 			mismatch_row.visible = false
 	elif vc.source == ValueCondition.Source.ACTION_TAG:
@@ -1600,8 +1667,9 @@ func _sync_value_binding(binding: Dictionary, force: bool, bb_entries: Array[Dic
 		if tag_display.is_empty():
 			tag_display = String(vc.key)
 		base_title = "动作标签判断" if tag_display.is_empty() else "动作标签 · %s" % tag_display
-		type_badge.remove_theme_color_override("font_color")
-		type_badge.visible = false
+		if is_instance_valid(type_badge):
+			type_badge.remove_theme_color_override("font_color")
+			type_badge.visible = false
 		if is_instance_valid(mismatch_row):
 			mismatch_row.visible = false
 	_sync_negate_button(negate_button, vc.negated, title, base_title)

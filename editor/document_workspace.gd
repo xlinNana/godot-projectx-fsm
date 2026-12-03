@@ -27,7 +27,6 @@ const ROLE_DOCUMENT := "document"
 const ROLE_BLACKBOARD := "blackboard"
 const ROLE_ACTION_TIMELINE := "action_timeline"
 const ROLE_BLEND_SPACE := "blend_space"
-const ROLE_TRANSITION_CONDITIONS := "transition_conditions"
 const ROLE_ENTITY_MONITOR := "entity_monitor"
 const ROLE_INPUT_MAP := "input_map"
 
@@ -113,7 +112,6 @@ func _exit_tree() -> void:
 		if is_instance_valid(editor):
 			if editor.has_method("_close_action_window"): editor._close_action_window()
 			if editor.has_method("_close_blend_window"): editor._close_blend_window()
-			if editor.has_method("close_condition_window"): editor.close_condition_window()
 			if not views_to_free.has(editor):
 				views_to_free.append(editor)
 
@@ -785,8 +783,8 @@ func save_prefab_editor(editor: Control, destination: String = "", status_view: 
 	if saving_prefab or editor.prefab_binding == null: return false
 	if is_instance_valid(editor.timeline) and editor.timeline.has_method("_finish_rename"):
 		editor.timeline._finish_rename(true)
-	if editor.has_method("commit_condition_edits"):
-		editor.commit_condition_edits()
+	if is_instance_valid(property_panel) and property_panel.owner_editor == editor:
+		property_panel.commit_pending_edits()
 	sync_clean_prefab_context(editor, null, true)
 	refresh_prefab_animation_context(editor)
 	var errors: PackedStringArray = editor.validate_document()
@@ -1775,8 +1773,6 @@ func inspector_context_for(object: Object) -> Dictionary:
 		return _inspector_ctx_cache
 	var inspect_nested := func(resource: Resource) -> void:
 		_property_inspection_requested(editor, resource, context)
-	var open_condition := func(edge: Resource) -> void:
-		editor.open_condition_window(edge)
 	_inspector_ctx_key = cache_key
 	_inspector_ctx_cache = {"document_provider": func() -> Resource: return editor.definition,
 		"document_edit": _property_edit.bind(editor, context),
@@ -1784,7 +1780,6 @@ func inspector_context_for(object: Object) -> Dictionary:
 		"document_scope": _property_scope.bind(editor),
 		"inspected_object_provider": property_panel.get_edited_resource,
 		"resource_inspection": inspect_nested,
-		"open_condition_window": open_condition,
 		"transition_viewer_provider": editor.acquire_transition_viewer,
 		"scoped_document_editing": true}
 	return _inspector_ctx_cache
@@ -2043,7 +2038,8 @@ func save_record(key: String) -> bool:
 		return false
 	if record.kind == "fsm":
 		record.owner.timeline._finish_rename(true)
-		record.owner.commit_condition_edits()
+		if is_instance_valid(property_panel) and property_panel.owner_editor == record.owner:
+			property_panel.commit_pending_edits()
 		record.owner._save_to(record.path)
 		return not _record_dirty(record)
 	return _save_graph(record)
@@ -2220,7 +2216,6 @@ func _finalize_close_record(key: String) -> void:
 			record.owner.close_config_drawer(true)
 			record.owner._close_action_window()
 			record.owner._close_blend_window()
-			record.owner.close_condition_window()
 		if is_instance_valid(content):
 			if content.get_parent() != self:
 				if content.get_parent() != null:

@@ -117,7 +117,7 @@ func _ensure_hover_hint() -> void:
 	_hover_title.name = "HoverTitle"
 	_hover_title.auto_translate_mode = Node.AUTO_TRANSLATE_MODE_DISABLED
 	_hover_title.mouse_filter = Control.MOUSE_FILTER_IGNORE
-	_hover_title.add_theme_font_size_override("font_size", 13)
+	_hover_title.add_theme_font_size_override("font_size", Palette.FONT_HEADING)
 	_hover_title.add_theme_color_override("font_color", TEXT)
 	content.add_child(_hover_title)
 	_hover_description = Label.new()

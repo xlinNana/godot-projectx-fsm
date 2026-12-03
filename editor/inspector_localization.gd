@@ -3,6 +3,7 @@ extends EditorInspectorPlugin
 ## Localize presentation only, including action track metadata. Stored keys stay stable.
 
 const ROOT = "res://addons/projectx_fsm/"
+const WorkspaceTheme = preload("res://addons/projectx_fsm/editor/timeline_theme.gd")
 const Transition = preload("res://addons/projectx_fsm/resources/transition.gd")
 const BlendPreview = preload("res://addons/projectx_fsm/editor/transition_preview.gd")
 const TransitionConfiguration = preload("res://addons/projectx_fsm/editor/transition_configuration.gd")
@@ -26,10 +27,9 @@ var entity_profile_provider: Callable
 var context_provider: Callable
 var inspected_object_provider: Callable
 var resource_inspection: Callable
-var open_condition_window: Callable
 var transition_viewer_provider: Callable
 const CONTEXT_FIELDS = ["document_provider", "document_edit", "entity_profile_provider", "document_scope",
-	"inspected_object_provider", "resource_inspection", "open_condition_window", "transition_viewer_provider", "scoped_document_editing"]
+	"inspected_object_provider", "resource_inspection", "transition_viewer_provider", "scoped_document_editing"]
 ## Multi-document workspaces opt in so native controls use the owning file's
 ## history instead of Godot's shared Inspector undo history.
 var scoped_document_editing: bool = false
@@ -519,7 +519,6 @@ func _parse_begin_scoped(object: Object) -> void:
 		configuration.viewer_provider = transition_viewer_provider
 		configuration.apply_edit = document_edit
 		configuration.inspect_condition = resource_inspection
-		configuration.open_condition_window = open_condition_window
 		add_custom_control(configuration)
 		return
 	var schema := schema_for(object)
@@ -544,7 +543,7 @@ func _parse_begin_scoped(object: Object) -> void:
 		if object.kind == State.Kind.ALIAS: title.text = "状态别名配置"
 		elif object.kind == State.Kind.CONDUIT: title.text = "导管配置"
 		elif object.kind == State.Kind.BLEND_2D: title.text = "2D 动画混合状态配置"
-	title.add_theme_font_size_override("font_size", 16)
+	title.add_theme_font_size_override("font_size", WorkspaceTheme.FONT_TITLE)
 	add_custom_control(title)
 	if object is ActionClip:
 		var context := ActionStateContext.new()

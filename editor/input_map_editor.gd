@@ -326,7 +326,7 @@ class InputMapEditorPanel extends VBoxContainer:
 		var heading := Label.new()
 		heading.text = "游戏默认按键映射表"
 		heading.theme_type_variation = "TimelineTitle"
-		heading.add_theme_font_size_override("font_size", 15)
+		heading.add_theme_font_size_override("font_size", WorkspaceTheme.FONT_TITLE)
 		header.add_child(heading)
 
 		var hint := Label.new()

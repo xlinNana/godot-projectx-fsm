@@ -34,6 +34,7 @@ var _timing_tools: HFlowContainer
 var _timing_fps: SpinBox
 var _sync_timing: Button
 var _timing_summary: Label
+var _body_split: HSplitContainer
 var _split: VSplitContainer
 var _track_area: Control
 var _timeline_scroll: ScrollContainer
@@ -66,7 +67,7 @@ func _ready() -> void:
 	size_flags_horizontal = Control.SIZE_EXPAND_FILL
 	size_flags_vertical = Control.SIZE_EXPAND_FILL
 	theme = WorkspaceTheme.workspace()
-	add_theme_constant_override("separation", 6)
+	add_theme_constant_override("separation", 0)
 	if not visibility_changed.is_connected(_on_visibility_changed):
 		visibility_changed.connect(_on_visibility_changed)
 	_overlay_host = Control.new()
@@ -125,13 +126,37 @@ func _ensure_config_drawer() -> void:
 		add_child(_overlay_host)
 		move_child(_overlay_host, idx)
 		_split.reparent(_overlay_host, false)
-		_split.set_anchors_and_offsets_preset(Control.PRESET_FULL_RECT)
-	if is_instance_valid(_overlay_host) and not is_instance_valid(config_drawer):
+	if is_instance_valid(_overlay_host) and not is_instance_valid(_body_split):
+		_body_split = _overlay_host.get_node_or_null("TimelineBodySplit") as HSplitContainer
+		if _body_split == null:
+			_body_split = HSplitContainer.new()
+			_body_split.name = "TimelineBodySplit"
+			_body_split.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+			_body_split.size_flags_vertical = Control.SIZE_EXPAND_FILL
+			_overlay_host.add_child(_body_split)
+			_body_split.set_anchors_and_offsets_preset(Control.PRESET_FULL_RECT)
+		_body_split.add_theme_constant_override("separation", 0)
+		_body_split.add_theme_constant_override("minimum_grab_thickness", 8)
+		_body_split.add_theme_constant_override("autohide", 0)
+		_body_split.get_drag_area_control().tooltip_text = "左右拖动，调整时间轴与配置栏的宽度。"
+		if is_instance_valid(_split):
+			if _split.get_parent() != _body_split:
+				_split.reparent(_body_split, false)
+			_body_split.move_child(_split, 0)
+			_split.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+			_split.size_flags_vertical = Control.SIZE_EXPAND_FILL
+			_split.size_flags_stretch_ratio = 2.6
+	if not is_instance_valid(config_drawer):
 		config_drawer = ConfigDrawer.new()
 		config_drawer.name = "TimelineConfigDrawer"
-		config_drawer.set_top_offset(10.0)
-		config_drawer.set_bottom_margin(12.0)
-		_overlay_host.add_child(config_drawer)
+	if is_instance_valid(_body_split):
+		if config_drawer.get_parent() != _body_split:
+			if config_drawer.get_parent() != null:
+				config_drawer.reparent(_body_split, false)
+			else:
+				_body_split.add_child(config_drawer)
+		_body_split.move_child(config_drawer, 1)
+		config_drawer.set_docked(true)
 
 
 func get_config_drawer() -> Control:
@@ -148,9 +173,9 @@ func refresh_animations(force: bool = false) -> void:
 
 
 func set_heading(state: Resource, clip: Resource) -> void:
+	_blend_mode = state.kind == 3
 	_ensure_timing_tools()
 	ensure_timeline_layout()
-	_blend_mode = state.kind == 3
 	animation_picker.visible = not _blend_mode
 	var state_label: String = state.display_name if not state.display_name.is_empty() else "未命名状态"
 	var clip_label: String = clip.display_name if not clip.display_name.is_empty() else String(clip.id)
@@ -214,9 +239,9 @@ func _ensure_header_margins() -> void:
 		else:
 			margin = content.get_parent() as MarginContainer
 		if margin == null: continue
-		margin.add_theme_constant_override("margin_left", 12)
-		margin.add_theme_constant_override("margin_right", 12)
-		margin.add_theme_constant_override("margin_top", 8)
+		margin.add_theme_constant_override("margin_left", 10)
+		margin.add_theme_constant_override("margin_right", 10)
+		margin.add_theme_constant_override("margin_top", 6)
 		margin.add_theme_constant_override("margin_bottom", 6)
 
 
@@ -242,9 +267,10 @@ func ensure_timeline_layout() -> void:
 		if is_instance_valid(bar) and not bar.value_changed.is_connected(hide_hint):
 			bar.value_changed.connect(hide_hint)
 	_split.add_theme_constant_override("autohide", 0)
-	_split.add_theme_constant_override("separation", 8)
+	_split.add_theme_constant_override("separation", 5)
 	_split.add_theme_constant_override("minimum_grab_thickness", 10)
 	_split.get_drag_area_control().tooltip_text = "上下拖动，调整动画预览与轨道编辑区的高度。"
+	_ensure_config_drawer()
 	_ensure_navigation()
 	_apply_timeline_layout()
 	_ensure_workspace_style()
@@ -252,23 +278,22 @@ func ensure_timeline_layout() -> void:
 
 func _ensure_workspace_style() -> void:
 	theme = WorkspaceTheme.workspace()
-	add_theme_constant_override("separation", 6)
+	add_theme_constant_override("separation", 0)
 	_ensure_header_margins()
 	if _workspace_surface == null:
 		_workspace_surface = WorkspaceTheme.flat_surface(WorkspaceTheme.BG)
 		_header_strip_surface = WorkspaceTheme.toolbar_strip_surface(WorkspaceTheme.SURFACE, WorkspaceTheme.BORDER_SUBTLE, Vector2.ZERO)
-		_toolbar_surface = WorkspaceTheme.card_surface(WorkspaceTheme.SURFACE, WorkspaceTheme.BORDER_SUBTLE, Vector2(10, 6))
-		_preview_surface = WorkspaceTheme.surface(WorkspaceTheme.PREVIEW_BG, WorkspaceTheme.BORDER_SUBTLE, WorkspaceTheme.RADIUS_MD, Vector2.ZERO)
-		_timeline_surface = WorkspaceTheme.surface(WorkspaceTheme.BG_DEEP, WorkspaceTheme.BORDER_SUBTLE, WorkspaceTheme.RADIUS_MD, Vector2.ZERO)
+		_toolbar_surface = WorkspaceTheme.toolbar_strip_surface(WorkspaceTheme.SURFACE, WorkspaceTheme.BORDER_SUBTLE, Vector2(8, 4))
+		_toolbar_surface.border_width_top = 1
+		_preview_surface = WorkspaceTheme.flat_surface(WorkspaceTheme.PREVIEW_BG)
+		_timeline_surface = WorkspaceTheme.flat_surface(WorkspaceTheme.BG_DEEP)
 	_workspace_surface.bg_color = WorkspaceTheme.BG
 	_header_strip_surface.bg_color = WorkspaceTheme.SURFACE
 	_header_strip_surface.border_color = WorkspaceTheme.BORDER_SUBTLE
 	_toolbar_surface.bg_color = WorkspaceTheme.SURFACE
 	_toolbar_surface.border_color = WorkspaceTheme.BORDER_SUBTLE
 	_preview_surface.bg_color = WorkspaceTheme.PREVIEW_BG
-	_preview_surface.border_color = WorkspaceTheme.BORDER_SUBTLE
 	_timeline_surface.bg_color = WorkspaceTheme.BG_DEEP
-	_timeline_surface.border_color = WorkspaceTheme.BORDER_SUBTLE
 	if is_instance_valid(animation_picker):
 		animation_picker.add_theme_constant_override("separation", 8)
 	if is_instance_valid(preview) and is_instance_valid(preview._stage) and preview._stage.has_method("apply_palette"):
@@ -278,7 +303,7 @@ func _ensure_workspace_style() -> void:
 		_timing_tools.add_theme_constant_override("v_separation", 4)
 	if is_instance_valid(_timing_summary): _timing_summary.theme_type_variation = "TimelineMutedLabel"
 	if is_instance_valid(tools):
-		tools.custom_minimum_size.y = 40
+		tools.custom_minimum_size.y = 34
 		tools.add_theme_constant_override("separation", 6)
 		if not tools.child_entered_tree.is_connected(_queue_toolbar_style): tools.child_entered_tree.connect(_queue_toolbar_style)
 		if not tools.child_order_changed.is_connected(_queue_toolbar_style): tools.child_order_changed.connect(_queue_toolbar_style)
@@ -424,7 +449,7 @@ func _apply_timeline_layout() -> void:
 	if is_instance_valid(animation_picker):
 		animation_picker.visible = not _timeline_maximized and not _blend_mode
 		if animation_picker.get_parent() is MarginContainer:
-			animation_picker.get_parent().visible = not _timeline_maximized
+			animation_picker.get_parent().visible = not _timeline_maximized and not _blend_mode
 	_apply_timing_visibility()
 	if is_instance_valid(_maximize_button):
 		_maximize_button.set_pressed_no_signal(_timeline_maximized)

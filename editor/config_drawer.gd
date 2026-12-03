@@ -22,6 +22,7 @@ signal closed
 signal content_detached(content: Control)
 
 var _open: bool = false
+var _docked: bool = false
 var _fill_height: bool = true
 var _drawer_width: float = DEFAULT_WIDTH
 var _top_offset: float = DEFAULT_TOP_OFFSET
@@ -46,6 +47,8 @@ var _close_button: Button
 var _direct_body: VBoxContainer
 var _scroll_body: ScrollContainer
 var _scroll_inner: MarginContainer
+var _empty_hint_wrap: MarginContainer
+var _empty_hint: Label
 var _resize_handle: Control
 
 var _resizing: bool = false
@@ -138,8 +141,8 @@ func _ensure_ui() -> void:
 	_title_label = Label.new()
 	_title_label.name = "DrawerTitle"
 	_title_label.auto_translate_mode = Node.AUTO_TRANSLATE_MODE_DISABLED
-	_title_label.theme_type_variation = &"TimelineTitle"
-	_title_label.add_theme_font_size_override("font_size", 13)
+	_title_label.theme_type_variation = &"PanelHeading"
+	_title_label.add_theme_font_size_override("font_size", WorkspaceTheme.FONT_HEADING)
 	_title_label.clip_text = true
 	_title_label.text_overrun_behavior = TextServer.OVERRUN_TRIM_ELLIPSIS
 	_title_label.mouse_filter = Control.MOUSE_FILTER_IGNORE
@@ -149,7 +152,7 @@ func _ensure_ui() -> void:
 	_subtitle_label.name = "DrawerSubtitle"
 	_subtitle_label.auto_translate_mode = Node.AUTO_TRANSLATE_MODE_DISABLED
 	_subtitle_label.theme_type_variation = &"TimelineMutedLabel"
-	_subtitle_label.add_theme_font_size_override("font_size", 11)
+	_subtitle_label.add_theme_font_size_override("font_size", WorkspaceTheme.FONT_CAPTION)
 	_subtitle_label.clip_text = true
 	_subtitle_label.text_overrun_behavior = TextServer.OVERRUN_TRIM_ELLIPSIS
 	_subtitle_label.mouse_filter = Control.MOUSE_FILTER_IGNORE
@@ -163,7 +166,7 @@ func _ensure_ui() -> void:
 	_close_button.focus_mode = Control.FOCUS_NONE
 	_close_button.size_flags_vertical = Control.SIZE_SHRINK_CENTER
 	_close_button.custom_minimum_size = Vector2(24, 24)
-	_close_button.add_theme_font_size_override("font_size", 15)
+	_close_button.add_theme_font_size_override("font_size", WorkspaceTheme.FONT_TITLE)
 	_close_button.add_theme_color_override("font_color", WorkspaceTheme.TEXT_SECONDARY)
 	_close_button.add_theme_color_override("font_hover_color", Color.WHITE)
 	_close_button.add_theme_color_override("font_pressed_color", Color.WHITE)
@@ -201,6 +204,30 @@ func _ensure_ui() -> void:
 	_scroll_inner.add_theme_constant_override("margin_bottom", 10)
 	_scroll_body.add_child(_scroll_inner)
 
+	_empty_hint_wrap = MarginContainer.new()
+	_empty_hint_wrap.name = "DrawerEmptyHintWrap"
+	_empty_hint_wrap.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	_empty_hint_wrap.size_flags_vertical = Control.SIZE_EXPAND_FILL
+	_empty_hint_wrap.add_theme_constant_override("margin_left", 16)
+	_empty_hint_wrap.add_theme_constant_override("margin_right", 16)
+	_empty_hint_wrap.add_theme_constant_override("margin_top", 16)
+	_empty_hint_wrap.add_theme_constant_override("margin_bottom", 16)
+	_empty_hint_wrap.visible = false
+	_main_vbox.add_child(_empty_hint_wrap)
+
+	_empty_hint = Label.new()
+	_empty_hint.name = "DrawerEmptyHint"
+	_empty_hint.auto_translate_mode = Node.AUTO_TRANSLATE_MODE_DISABLED
+	_empty_hint.text = "在时间轴中选择动作、轨道区间或帧事件，即可在此编辑配置。"
+	_empty_hint.theme_type_variation = &"TimelineMutedLabel"
+	_empty_hint.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
+	_empty_hint.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
+	_empty_hint.vertical_alignment = VERTICAL_ALIGNMENT_CENTER
+	_empty_hint.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	_empty_hint.size_flags_vertical = Control.SIZE_EXPAND_FILL
+	_empty_hint.visible = false
+	_empty_hint_wrap.add_child(_empty_hint)
+
 	_resize_handle = Control.new()
 	_resize_handle.name = "DrawerResizeHandle"
 	_resize_handle.custom_minimum_size = Vector2(RESIZE_HANDLE_WIDTH, 0)
@@ -216,8 +243,8 @@ func _ensure_ui() -> void:
 
 func _drawer_surface_style() -> StyleBoxFlat:
 	var style := WorkspaceTheme.surface(
-		Color("242424"),
-		WorkspaceTheme.BORDER_STRONG,
+		WorkspaceTheme.DRAWER_BG,
+		WorkspaceTheme.LINE,
 		WorkspaceTheme.RADIUS_LG,
 		Vector2.ZERO,
 		1,
@@ -225,6 +252,18 @@ func _drawer_surface_style() -> StyleBoxFlat:
 	)
 	style.shadow_color = Color(0.0, 0.0, 0.0, 0.52)
 	style.shadow_offset = Vector2(0, 6)
+	return style
+
+
+func _docked_surface_style() -> StyleBoxFlat:
+	var style := StyleBoxFlat.new()
+	style.bg_color = WorkspaceTheme.DRAWER_BG
+	style.border_color = WorkspaceTheme.BORDER_SUBTLE
+	style.border_width_left = 1
+	style.border_width_right = 0
+	style.border_width_top = 0
+	style.border_width_bottom = 0
+	style.set_corner_radius_all(0)
 	return style
 
 
@@ -236,14 +275,15 @@ func _header_surface_style() -> StyleBoxFlat:
 	style.border_width_right = 0
 	style.border_width_top = 0
 	style.border_width_bottom = 1
-	style.corner_radius_top_left = WorkspaceTheme.RADIUS_LG
-	style.corner_radius_top_right = WorkspaceTheme.RADIUS_LG
+	var top_radius := 0 if _docked else WorkspaceTheme.RADIUS_LG
+	style.corner_radius_top_left = top_radius
+	style.corner_radius_top_right = top_radius
 	style.corner_radius_bottom_left = 0
 	style.corner_radius_bottom_right = 0
 	style.content_margin_left = 12
 	style.content_margin_right = 8
-	style.content_margin_top = 7
-	style.content_margin_bottom = 7
+	style.content_margin_top = 8
+	style.content_margin_bottom = 8
 	return style
 
 
@@ -295,6 +335,59 @@ func set_drawer_width(px: float) -> void:
 	_queue_geometry_update()
 
 
+func set_docked(enabled: bool) -> void:
+	_ensure_ui()
+	_docked = enabled
+	if _docked:
+		anchor_left = 0.0
+		anchor_top = 0.0
+		anchor_right = 0.0
+		anchor_bottom = 0.0
+		offset_left = 0.0
+		offset_top = 0.0
+		offset_right = 0.0
+		offset_bottom = 0.0
+		size_flags_vertical = Control.SIZE_EXPAND_FILL
+		size_flags_horizontal = Control.SIZE_EXPAND_FILL
+		size_flags_stretch_ratio = 1.0
+		custom_minimum_size = Vector2(MIN_WIDTH, 0.0)
+		add_theme_stylebox_override("panel", _docked_surface_style())
+		_header_panel.add_theme_stylebox_override("panel", _header_surface_style())
+		_close_button.visible = false
+		_resize_handle.visible = false
+		visible = true
+		_sync_empty_state()
+	else:
+		custom_minimum_size = Vector2.ZERO
+		size_flags_horizontal = Control.SIZE_FILL
+		size_flags_vertical = Control.SIZE_FILL
+		add_theme_stylebox_override("panel", _drawer_surface_style())
+		_header_panel.add_theme_stylebox_override("panel", _header_surface_style())
+		_close_button.visible = true
+		_resize_handle.visible = true
+		visible = _open
+		_sync_empty_state()
+		_queue_geometry_update()
+
+
+func is_docked() -> bool:
+	return _docked
+
+
+func _sync_empty_state() -> void:
+	var show_empty := _docked and _content == null
+	if is_instance_valid(_empty_hint):
+		_empty_hint.visible = show_empty
+	if is_instance_valid(_empty_hint_wrap):
+		_empty_hint_wrap.visible = show_empty
+	if show_empty:
+		if is_instance_valid(_direct_body):
+			_direct_body.visible = false
+		if is_instance_valid(_scroll_body):
+			_scroll_body.visible = false
+		set_header("配置", "", WorkspaceTheme.ACCENT)
+
+
 func open_content(
 	title: String,
 	subtitle: String,
@@ -329,12 +422,13 @@ func open_content(
 
 	_open = true
 	show()
-	move_to_front()
-	_update_geometry()
-	_queue_geometry_update()
-
-	if not was_open:
-		_play_open_transition()
+	if not _docked:
+		move_to_front()
+		_update_geometry()
+		_queue_geometry_update()
+		if not was_open:
+			_play_open_transition()
+	_sync_empty_state()
 
 
 func set_header(title: String, subtitle: String = "", accent_color: Color = WorkspaceTheme.ACCENT) -> void:
@@ -372,7 +466,9 @@ func detach_content() -> Control:
 		if p == _direct_body or p == _scroll_inner:
 			p.remove_child(old)
 		content_detached.emit(old)
+		_sync_empty_state()
 		return old
+	_sync_empty_state()
 	return null
 
 
@@ -381,10 +477,12 @@ func close_drawer(emit_signal: bool = true) -> void:
 	_resizing = false
 	var was_open := _open
 	_open = false
-	visible = false
+	if not _docked:
+		visible = false
 	modulate.a = 1.0
 	if _content != null:
 		detach_content()
+	_sync_empty_state()
 	if emit_signal and was_open:
 		closed.emit()
 
@@ -394,6 +492,8 @@ func is_open() -> bool:
 
 
 func handle_escape() -> bool:
+	if _docked:
+		return false
 	if not is_open() or not is_visible_in_tree():
 		return false
 	var vp := get_viewport()
@@ -471,6 +571,8 @@ func _flush_geometry_update() -> void:
 
 
 func _update_geometry() -> void:
+	if _docked:
+		return
 	var parent_ctrl := get_parent() as Control
 	var host_size := parent_ctrl.size if is_instance_valid(parent_ctrl) else Vector2.ZERO
 	var has_host := host_size.x > 1.0 and host_size.y > 1.0

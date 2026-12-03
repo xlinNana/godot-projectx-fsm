@@ -18,11 +18,13 @@ var _pin_button: Button
 var _minimize_button: Button
 var _maximize_button: Button
 var _close_button: Button
+var _window_rim: Panel
 var _content: Control
 var _caption: String = "Timeline"
 var _close_tooltip: String = "关闭时间轴窗口"
 var _pin_tooltip: String = "让 Timeline 保持在其他窗口上方，方便对照编辑 FSM。"
 var _pinned: bool = false
+var _window_focused_state: bool = false
 var _has_shown: bool = false
 var _maximized: bool = false
 var _restore_rect := Rect2i()
@@ -53,6 +55,7 @@ func _init() -> void:
 	initial_position = Window.WINDOW_INITIAL_POSITION_CENTER_MAIN_WINDOW_SCREEN
 	close_requested.connect(_cancel_title_drag)
 	size_changed.connect(_sync_window_controls)
+	focus_entered.connect(_on_focus_entered)
 	focus_exited.connect(_on_focus_exited)
 	set_process(false)
 
@@ -155,9 +158,16 @@ func _ensure_ui() -> void:
 	_minimize_button = _caption_button("minimize", "最小化", _minimize_window)
 	_maximize_button = _caption_button("maximize", "最大化", _toggle_maximized)
 	_close_button = _caption_button("close", _close_tooltip, func() -> void: close_requested.emit())
+	_window_rim = Panel.new()
+	_window_rim.name = "WindowOuterRim"
+	_window_rim.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	_window_rim.draw.connect(_draw_window_rim_highlight)
+	add_child(_window_rim)
+	_window_rim.set_anchors_and_offsets_preset(Control.PRESET_FULL_RECT)
 	_build_resize_grips()
 	_sync_pin_button()
 	_sync_window_controls()
+	_sync_window_rim()
 
 
 func _caption_button(glyph: String, tooltip: String, action: Callable) -> Button:
@@ -375,9 +385,35 @@ func _restore_window(target_position: Variant = null) -> void:
 	_sync_window_controls()
 
 
+func _on_focus_entered() -> void:
+	_window_focused_state = true
+	_sync_window_rim()
+
+
 func _on_focus_exited() -> void:
+	_window_focused_state = false
+	_sync_window_rim()
 	if (_title_drag_pending or _title_dragging) and DisplayServer.get_name() != "headless" and not Input.is_mouse_button_pressed(MOUSE_BUTTON_LEFT):
 		_finish_title_drag()
+
+
+func _sync_window_rim() -> void:
+	if not is_instance_valid(_window_rim):
+		return
+	_window_rim.visible = not _maximized
+	var rim_color := WorkspaceTheme.WINDOW_RIM_FOCUS if _window_focused_state else WorkspaceTheme.WINDOW_RIM
+	var rim_style := WorkspaceTheme.surface(Color.TRANSPARENT, rim_color, 0, Vector2.ZERO, 1)
+	_window_rim.add_theme_stylebox_override("panel", rim_style)
+	_window_rim.queue_redraw()
+
+
+func _draw_window_rim_highlight() -> void:
+	if not is_instance_valid(_window_rim) or _maximized:
+		return
+	var w := _window_rim.size.x
+	if w <= 2.0:
+		return
+	_window_rim.draw_line(Vector2(1.0, 1.5), Vector2(w - 1.0, 1.5), WorkspaceTheme.INNER_HIGHLIGHT, 1.0)
 
 
 func _apply_maximized_bounds(screen_idx: int = -1) -> void:
@@ -404,6 +440,7 @@ func _sync_window_controls() -> void:
 	_maximize_button.glyph = "restore" if _maximized else "maximize"
 	_maximize_button.tooltip_text = "还原" if _maximized else "最大化"
 	_maximize_button.queue_redraw()
+	_sync_window_rim()
 	if mode != Window.MODE_MINIMIZED:
 		_mode_before_minimize = Window.MODE_WINDOWED if _maximized else mode
 	for grip in _resize_grips: grip.visible = mode == Window.MODE_WINDOWED and not _maximized

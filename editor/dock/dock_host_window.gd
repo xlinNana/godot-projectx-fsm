@@ -206,7 +206,7 @@ func _ensure_ui() -> void:
 	empty_title.text = "ProjectX 工作区"
 	empty_title.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
 	empty_title.theme_type_variation = "TimelineTitle"
-	empty_title.add_theme_font_size_override("font_size", 15)
+	empty_title.add_theme_font_size_override("font_size", WorkspaceTheme.FONT_TITLE)
 	empty_vbox.add_child(empty_title)
 
 	_empty_label = Label.new()
@@ -320,6 +320,7 @@ func _ensure_ui() -> void:
 	_window_rim = Panel.new()
 	_window_rim.name = "WindowOuterRim"
 	_window_rim.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	_window_rim.draw.connect(_draw_window_rim_highlight)
 	add_child(_window_rim)
 	_window_rim.set_anchors_and_offsets_preset(Control.PRESET_FULL_RECT)
 
@@ -771,7 +772,6 @@ func show_window(grab: bool = true) -> void:
 		_apply_maximized_bounds()
 	_sync_window_controls()
 	if grab:
-		move_to_foreground()
 		grab_focus()
 
 
@@ -1066,9 +1066,19 @@ func _sync_window_rim() -> void:
 	if not is_instance_valid(_window_rim):
 		return
 	_window_rim.visible = not _maximized
-	var rim_color := WorkspaceTheme.BORDER_STRONG.lerp(WorkspaceTheme.ACCENT, 0.35) if _window_focused_state else WorkspaceTheme.BORDER_SUBTLE
+	var rim_color := WorkspaceTheme.WINDOW_RIM_FOCUS if _window_focused_state else WorkspaceTheme.WINDOW_RIM
 	var rim_style := WorkspaceTheme.surface(Color.TRANSPARENT, rim_color, 0, Vector2.ZERO, 1)
 	_window_rim.add_theme_stylebox_override("panel", rim_style)
+	_window_rim.queue_redraw()
+
+
+func _draw_window_rim_highlight() -> void:
+	if not is_instance_valid(_window_rim) or _maximized:
+		return
+	var w := _window_rim.size.x
+	if w <= 2.0:
+		return
+	_window_rim.draw_line(Vector2(1.0, 1.5), Vector2(w - 1.0, 1.5), WorkspaceTheme.INNER_HIGHLIGHT, 1.0)
 
 
 func _sync_window_controls() -> void:

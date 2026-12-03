@@ -74,7 +74,7 @@ func _ensure_ui() -> void:
 
 	_title_label = Label.new()
 	_title_label.theme_type_variation = "TimelineTitle"
-	_title_label.add_theme_font_size_override("font_size", 13)
+	_title_label.add_theme_font_size_override("font_size", WorkspaceTheme.FONT_HEADING)
 	_title_label.size_flags_horizontal = Control.SIZE_EXPAND_FILL
 	_title_label.clip_text = true
 	_title_label.text_overrun_behavior = TextServer.OVERRUN_TRIM_ELLIPSIS

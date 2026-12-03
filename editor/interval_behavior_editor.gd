@@ -7,6 +7,7 @@ const Movement = preload("res://addons/projectx_fsm/resources/behaviors/movement
 const Blueprint = preload("res://addons/projectx_blueprint/interval_behavior.gd")
 const TagBridge = preload("res://addons/projectx_fsm/editor/tag_bridge.gd")
 const SystemState = preload("res://addons/projectx_fsm/resources/behaviors/system_state.gd")
+const WorkspaceTheme = preload("res://addons/projectx_fsm/editor/timeline_theme.gd")
 
 ## Register new interval behavior types here. Their exported fields are edited below.
 const TYPES_BY_TRACK = {
@@ -97,7 +98,7 @@ func configure(kind: int, behavior: Resource, watch_resource: Resource = null) -
 
 	var heading := Label.new()
 	heading.text = types[0].label if single_bound_type else ("系统状态" if kind == Track.Kind.STATE else "区间行为")
-	heading.add_theme_font_size_override("font_size", 16)
+	heading.add_theme_font_size_override("font_size", WorkspaceTheme.FONT_TITLE)
 	add_child(heading)
 	_description_label = Label.new()
 	_description_label.name = "IntervalBehaviorDescription"

@@ -83,11 +83,11 @@ func _ready() -> void:
 	outer_margin.size_flags_horizontal = Control.SIZE_EXPAND_FILL
 	outer_margin.size_flags_vertical = Control.SIZE_EXPAND_FILL
 	for side in ["left", "top", "right", "bottom"]:
-		outer_margin.add_theme_constant_override("margin_" + side, 12)
+		outer_margin.add_theme_constant_override("margin_" + side, 0)
 	add_child(outer_margin)
 
 	var body_stack := VBoxContainer.new()
-	body_stack.add_theme_constant_override("separation", 10)
+	body_stack.add_theme_constant_override("separation", 0)
 	body_stack.size_flags_horizontal = Control.SIZE_EXPAND_FILL
 	body_stack.size_flags_vertical = Control.SIZE_EXPAND_FILL
 	outer_margin.add_child(body_stack)
@@ -96,7 +96,7 @@ func _ready() -> void:
 	_split = split
 	split.size_flags_horizontal = Control.SIZE_EXPAND_FILL
 	split.size_flags_vertical = Control.SIZE_EXPAND_FILL
-	split.add_theme_constant_override("separation", 10)
+	split.add_theme_constant_override("separation", 4)
 	body_stack.add_child(split)
 
 	var scroll := ScrollContainer.new()
@@ -108,12 +108,12 @@ func _ready() -> void:
 
 	var settings := VBoxContainer.new()
 	settings.size_flags_horizontal = Control.SIZE_EXPAND_FILL
-	settings.add_theme_constant_override("separation", 10)
+	settings.add_theme_constant_override("separation", 0)
 	scroll.add_child(settings)
 
 	var axes_card := PanelContainer.new()
 	axes_card.name = "BlendAxesCard"
-	axes_card.theme_type_variation = "SurfaceCard"
+	axes_card.add_theme_stylebox_override("panel", WorkspaceTheme.toolbar_strip_surface(WorkspaceTheme.BG, WorkspaceTheme.BORDER_SUBTLE, Vector2(12, 10)))
 	settings.add_child(axes_card)
 	var axes_box := VBoxContainer.new()
 	axes_box.add_theme_constant_override("separation", 8)
@@ -133,7 +133,7 @@ func _ready() -> void:
 
 	var points_card := PanelContainer.new()
 	points_card.name = "BlendPointsCard"
-	points_card.theme_type_variation = "SurfaceCard"
+	points_card.add_theme_stylebox_override("panel", WorkspaceTheme.flat_surface(WorkspaceTheme.BG, Vector2(12, 10)))
 	settings.add_child(points_card)
 	var points_box := VBoxContainer.new()
 	points_box.add_theme_constant_override("separation", 8)
@@ -171,12 +171,12 @@ func _ready() -> void:
 	_right_split = right
 	right.size_flags_horizontal = Control.SIZE_EXPAND_FILL
 	right.size_flags_vertical = Control.SIZE_EXPAND_FILL
-	right.add_theme_constant_override("separation", 10)
+	right.add_theme_constant_override("separation", 4)
 	split.add_child(right)
 
 	var canvas_card := PanelContainer.new()
 	canvas_card.name = "BlendCanvasCard"
-	canvas_card.theme_type_variation = "SurfaceCard"
+	canvas_card.add_theme_stylebox_override("panel", WorkspaceTheme.flat_surface(WorkspaceTheme.BG, Vector2(12, 10)))
 	canvas_card.size_flags_horizontal = Control.SIZE_EXPAND_FILL
 	canvas_card.size_flags_vertical = Control.SIZE_EXPAND_FILL
 	right.add_child(canvas_card)
@@ -217,7 +217,7 @@ func _ready() -> void:
 	preview_card.name = "BlendPreviewCard"
 	preview_card.size_flags_horizontal = Control.SIZE_EXPAND_FILL
 	preview_card.size_flags_vertical = Control.SIZE_EXPAND_FILL
-	preview_card.add_theme_stylebox_override("panel", WorkspaceTheme.surface(WorkspaceTheme.PREVIEW_BG, WorkspaceTheme.BORDER_SUBTLE, WorkspaceTheme.RADIUS_MD, Vector2(8, 8)))
+	preview_card.add_theme_stylebox_override("panel", WorkspaceTheme.flat_surface(WorkspaceTheme.PREVIEW_BG))
 	right.add_child(preview_card)
 	preview = Preview.new()
 	preview.minimum_view_size = Vector2(300, 200)
@@ -225,7 +225,10 @@ func _ready() -> void:
 
 	var progress_card := PanelContainer.new()
 	progress_card.name = "BlendProgressStrip"
-	progress_card.theme_type_variation = "SurfaceCard"
+	var progress_strip := WorkspaceTheme.toolbar_strip_surface(WorkspaceTheme.SURFACE, WorkspaceTheme.BORDER_SUBTLE, Vector2(12, 6))
+	progress_strip.border_width_top = 1
+	progress_strip.border_width_bottom = 0
+	progress_card.add_theme_stylebox_override("panel", progress_strip)
 	body_stack.add_child(progress_card)
 	var progress := HSlider.new()
 	progress.name = "BlendPreviewFrame"

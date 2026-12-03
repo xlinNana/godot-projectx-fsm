@@ -74,7 +74,7 @@ static func _apply_titlebar_contents(node: GraphNode, category: String, accent: 
 			var label := child as Label
 			var base_font := label.get_theme_font("font")
 			label.add_theme_font_override("font", WorkspaceTheme.semibold_font(base_font))
-			label.add_theme_font_size_override("font_size", 13)
+			label.add_theme_font_size_override("font_size", WorkspaceTheme.FONT_HEADING)
 			label.add_theme_color_override("font_color", WorkspaceTheme.TEXT)
 
 	if is_entry:
