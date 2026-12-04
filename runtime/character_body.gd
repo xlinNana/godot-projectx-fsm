@@ -8,6 +8,10 @@ const Motor = preload("res://addons/projectx_fsm/runtime/character_motor.gd")
 @export var motor: Node
 @export var autostart: bool = true
 @export var automatic_physics: bool = true
+@export var playback_speed_scale: float = 1.0:
+	set(value):
+		playback_speed_scale = value
+		if is_instance_valid(entity): entity.playback_speed_scale = value
 
 var last_error: String = ""
 var _direction := Vector2.ZERO
@@ -55,6 +59,7 @@ func initialize() -> bool:
 		return _fail("物理角色需要属于自身的 PXCharacterMotor 移动组件")
 	entity.autostart = false
 	entity.automatic_physics = false
+	entity.playback_speed_scale = playback_speed_scale
 	motor.body = self
 	if not _registered:
 		for key in [&"move_x", &"move_y", &"move_speed"]:
@@ -133,6 +138,25 @@ func press_action(action: StringName) -> void:
 
 func clear_action_inputs() -> void:
 	_pressed_actions.clear()
+
+
+func set_playback_speed_scale(scale: float) -> bool:
+	if not is_finite(scale) or scale < 0.0:
+		last_error = "播放倍率必须为非负有限值"
+		return false
+	playback_speed_scale = scale
+	return true
+
+
+func get_playback_speed_scale() -> float:
+	return entity.get_playback_speed_scale() if is_instance_valid(entity) else playback_speed_scale
+
+
+func set_action_playback_speed(speed: float) -> bool:
+	if not is_finite(speed) or speed < 0.0:
+		last_error = "动作播放倍率必须为非负有限值"
+		return false
+	return is_instance_valid(entity) and entity.set_action_playback_speed(speed)
 
 
 func _feedback() -> Dictionary:

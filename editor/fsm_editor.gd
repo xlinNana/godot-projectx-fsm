@@ -26,6 +26,7 @@ const WorkspaceTheme = preload("res://addons/projectx_fsm/editor/timeline_theme.
 const ConfigDrawer = preload("res://addons/projectx_fsm/editor/config_drawer.gd")
 const PropertyPanel = preload("res://addons/projectx_fsm/editor/property_panel.gd")
 const ActionTiming = preload("res://addons/projectx_fsm/editor/action_timing.gd")
+const AnimationCatalog = preload("res://addons/projectx_fsm/editor/animation_catalog.gd")
 const BlueprintBehavior = preload("res://addons/projectx_blueprint/interval_behavior.gd")
 const BlueprintGraph = preload("res://addons/projectx_blueprint/graph_definition.gd")
 const BlackboardSchema = preload("res://addons/projectx_blueprint/blackboard_schema.gd")
@@ -590,7 +591,21 @@ func _state_context_action(id: int) -> void:
 
 
 func _select_character_animation(animation_name: StringName) -> void:
-	if _clip != null: _edit_properties(_clip, {"animation_name": animation_name}, "选择角色动画")
+	if _clip == null: return
+	var changes := {"animation_name": animation_name}
+	if _clip.animation_name.is_empty() and _clip.events.is_empty() and _clip.intervals.is_empty() and not animation_name.is_empty():
+		var anim_len := AnimationCatalog.animation_length(animation_profile(), animation_name)
+		if anim_len > 0.0:
+			var fps := float(_clip.frames_per_second) if is_finite(_clip.frames_per_second) and _clip.frames_per_second > 0.0 else Clip.default_frames_per_second()
+			changes["frames_per_second"] = fps
+			changes["total_frames"] = ActionTiming.recommended_frames(anim_len, fps)
+	_edit_properties(_clip, changes, "选择角色动画")
+
+
+func _set_action_speed(speed: float) -> void:
+	if _clip == null or not is_finite(speed) or speed < 0.0: return
+	if is_equal_approx(float(_clip.speed), speed): return
+	_edit_properties(_clip, {"speed": speed}, "修改动作播放倍率")
 
 
 func ensure_workspace() -> void:
@@ -1555,6 +1570,7 @@ func ensure_timeline_interaction() -> void:
 	ensure_action_window()
 	if is_instance_valid(_action_page):
 		for binding in [[&"inspect_state_requested", _inspect_selected_state], [&"inspect_action_requested", _inspect_selected_action], [&"sync_timing_requested", _sync_action_timing],
+			[&"speed_change_requested", _set_action_speed],
 			[&"track_create_requested", _add_track], [&"add_event_requested", _add_event], [&"save_requested", save_document],
 			[&"always_on_top_requested", set_action_window_always_on_top]]:
 			if not _action_page.is_connected(binding[0], binding[1]): _action_page.connect(binding[0], binding[1])
@@ -2051,6 +2067,21 @@ func edit_node_configuration(resource: Resource, changes: Dictionary, title: Str
 			if state != null and state.action != null and state.action.intervals.has(resource):
 				if not _can_move_interval(state.action, resource, changes): return
 				break
+	if resource is Clip and changes.has("total_frames"):
+		var new_frames := int(changes.get("total_frames", 0))
+		if new_frames < 1:
+			_status.text = "动作总帧数必须大于等于 1。"
+			_revert_rejected_property_view(resource)
+			return
+		if resource.total_frames > 0 and new_frames != resource.total_frames and (not resource.events.is_empty() or not resource.intervals.is_empty()):
+			var scaled_edits := ActionTiming.scale_total_frames_edits(resource, new_frames, changes)
+			if not ActionTiming.check_interval_overlaps(scaled_edits).is_empty():
+				_status.text = "总帧数调整为 %d 后同一轨道的区间会重叠，已保留原总帧数（%d 帧）。请先调整或删除冲突区间，或增大总帧数。" % [new_frames, resource.total_frames]
+				_revert_rejected_property_view(resource)
+				return
+			_edit_batch(scaled_edits, "调整动作总帧数并同步轨道项", context)
+			resource.notify_property_list_changed()
+			return
 	var edits: Array = [{"object": resource, "changes": changes}]
 	if resource is State and changes.has("alias_mode") and changes.alias_mode != State.AliasMode.SINGLE:
 		var remaining: Array[Edge] = []
@@ -2062,6 +2093,15 @@ func edit_node_configuration(resource: Resource, changes: Dictionary, title: Str
 			var entry := definition.resolve_state(resource.id)
 			edits.append({"object": definition, "changes": {"initial_state": entry}})
 	_edit_batch(edits, title, context)
+
+
+func _revert_rejected_property_view(resource: Resource) -> void:
+	if resource != null:
+		resource.notify_property_list_changed()
+	if is_instance_valid(document_host) and is_instance_valid(document_host.property_panel) and document_host.property_panel.owner_editor == self:
+		document_host.property_panel.refresh_view()
+	if is_instance_valid(_standalone_property_panel) and _standalone_property_panel.has_method("refresh_view"):
+		_standalone_property_panel.refresh_view()
 
 
 func _edit_batch(edits: Array, title: String, context: Resource = null) -> void:
@@ -2130,10 +2170,7 @@ func _add_node(kind: int, title: String, prefix: String) -> void:
 	state.kind = kind
 	if kind == State.Kind.BLEND_2D:
 		state.blend_space = BlendSpace.new()
-		state.action = Clip.new()
-		state.action.id = StringName("action_" + Resource.generate_scene_unique_id())
-		state.action.display_name = title
-		state.action.looping = true
+		state.action = _new_default_clip(StringName("action_" + Resource.generate_scene_unique_id()), title, true)
 	state.id = StringName(prefix + "_" + Resource.generate_scene_unique_id())
 	state.display_name = title
 	state.editor_position = Vector2(100 + definition.states.size() * 60, 120)
@@ -2178,9 +2215,7 @@ func _open_action_timeline() -> void:
 	_selected_track = null
 	timeline.clear_selection()
 	if _selected_state.action == null:
-		var clip := Clip.new()
-		clip.id = StringName("action_" + Resource.generate_scene_unique_id())
-		clip.display_name = _selected_state.display_name
+		var clip := _new_default_clip(StringName("action_" + Resource.generate_scene_unique_id()), _selected_state.display_name, false)
 		_edit_properties(_selected_state, {"action": clip}, "创建状态动作")
 	_clip = _selected_state.action
 	timeline.set_clip(_clip)
@@ -2190,18 +2225,21 @@ func _open_action_timeline() -> void:
 	_close_config_drawer(true)
 
 
+func _new_default_clip(clip_id: StringName, clip_name: String, is_looping: bool = false) -> Clip:
+	var clip := Clip.new()
+	clip.id = clip_id
+	clip.display_name = clip_name
+	clip.frames_per_second = Clip.default_frames_per_second()
+	clip.total_frames = maxi(1, roundi(clip.frames_per_second))
+	clip.looping = is_looping
+	return clip
+
+
 func _sync_action_timing(fps: float) -> void:
 	if _clip == null or preview.clip != _clip: return
 	var edits := ActionTiming.sync_edits(_clip, preview.bound_animation_seconds(), fps)
 	if edits.is_empty(): return
-	var proposed := Clip.new()
-	for edit in edits:
-		if not edit.object is Interval: continue
-		var interval := edit.object.duplicate() as Interval
-		interval.start_frame = edit.changes.start_frame
-		interval.end_frame = edit.changes.end_frame
-		proposed.intervals.append(interval)
-	if not proposed.validate_interval_overlaps().is_empty():
+	if not ActionTiming.check_interval_overlaps(edits).is_empty():
 		_status.text = "同步后同一轨道的区间会重叠，请提高目标帧率或调整区间。"
 		return
 	_edit_batch(edits, "按动画时长同步动作时间轴")
@@ -2785,10 +2823,7 @@ func _open_blend_space(state: State) -> void:
 	if state.blend_space == null:
 		_edit_properties(state, {"blend_space": BlendSpace.new()}, "创建二维动画混合空间")
 	if state.action == null:
-		var action := Clip.new()
-		action.id = StringName("action_" + Resource.generate_scene_unique_id())
-		action.display_name = state.display_name
-		action.looping = true
+		var action := _new_default_clip(StringName("action_" + Resource.generate_scene_unique_id()), state.display_name, true)
 		_edit_properties(state, {"action": action}, "创建混合状态动作")
 	_blend_state = state
 	_ensure_blend_page()

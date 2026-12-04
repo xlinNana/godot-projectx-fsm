@@ -29,6 +29,7 @@ signal stopped(reason: StringName)
 @export var automatic_physics: bool = true
 @export var history_capacity: int = 256
 @export var animation_adapter: AnimationAdapter
+@export var playback_speed_scale: float = 1.0
 var context: Context
 var player: ActionPlayer
 var current_state_id: StringName
@@ -55,6 +56,10 @@ var _last_transition_msec: int = 0
 var _pending_entry_transition: StringName = &""
 var _pending_entry_info: Dictionary = {}
 var _pending_exit_info: Dictionary = {}
+var _tick_synced_exec: int = 0
+var _tick_synced_frame: float = NAN
+var _tick_synced_elapsed: float = NAN
+var _initial_pose_synced: bool = false
 
 
 func start(definition: Definition, entity_context: Context = null) -> bool:
@@ -97,6 +102,10 @@ func start(definition: Definition, entity_context: Context = null) -> bool:
 	_stop_reason = &""
 	_is_initial_enter = true
 	_direct_completion_active = false
+	_tick_synced_exec = 0
+	_tick_synced_frame = NAN
+	_tick_synced_elapsed = NAN
+	_initial_pose_synced = false
 	if animation_adapter != null:
 		animation_adapter.reset()
 	running = true
@@ -119,13 +128,17 @@ func advance(delta: float) -> void:
 		_elapsed += delta
 		state_elapsed += delta
 		_pending.clear()
+		_tick_synced_exec = 0
+		_tick_synced_frame = NAN
+		_tick_synced_elapsed = NAN
+		_initial_pose_synced = false
 		context.begin_input_tick()
 		_tick_events = _drain_events()
 		var selected := _select_transition(_tick_events)
 		if not selected.is_empty():
 			_commit(selected)
 		elif animation_adapter != null and animation_adapter.is_direct_playing() and _can_continue():
-			var direct_completed := animation_adapter.step_direct(delta)
+			var direct_completed := animation_adapter.step_direct(delta, playback_speed_scale)
 			if not animation_adapter.last_error.is_empty():
 				context.fail(animation_adapter.last_error)
 			elif _can_continue():
@@ -186,6 +199,38 @@ func press_input(action: StringName) -> bool:
 	return true
 
 
+func set_playback_speed_scale(scale: float) -> bool:
+	if not is_finite(scale) or scale < 0.0:
+		last_error = "Playback speed scale must be finite and nonnegative"
+		return false
+	playback_speed_scale = scale
+	return true
+
+
+func get_playback_speed_scale() -> float:
+	return playback_speed_scale
+
+
+func set_action_playback_speed(speed: float) -> bool:
+	if not is_finite(speed) or speed < 0.0:
+		last_error = "Action playback speed must be finite and nonnegative"
+		return false
+	if player == null:
+		return false
+	player.playback_speed = speed
+	return true
+
+
+func effective_speed_scale() -> float:
+	if not is_finite(playback_speed_scale) or playback_speed_scale < 0.0:
+		return NAN
+	var player_scale := animation_adapter.external_speed_scale() if animation_adapter != null and animation_adapter.has_method("external_speed_scale") else 1.0
+	if not is_finite(player_scale) or player_scale < 0.0:
+		return NAN
+	var combined := playback_speed_scale * player_scale
+	return combined if is_finite(combined) and combined >= 0.0 else NAN
+
+
 func history() -> Array[Dictionary]:
 	return _history.duplicate(true)
 
@@ -217,11 +262,15 @@ func debug_snapshot() -> Dictionary:
 		"completed": false,
 		"execution_id": 0,
 		"playback_speed": 1.0,
+		"base_playback_speed": 1.0,
+		"playback_speed_scale": playback_speed_scale,
 		"elapsed_seconds": 0.0,
+		"real_elapsed_seconds": 0.0,
 	}
 	if player != null and player.clip != null:
 		var clip := player.clip
 		var total := maxi(1, clip.total_frames)
+		var eff_speed := player.effective_playback_speed()
 		action_info = {
 			"has_action": true,
 			"id": String(clip.id),
@@ -235,8 +284,11 @@ func debug_snapshot() -> Dictionary:
 			"iteration": player.iteration,
 			"completed": player.finished,
 			"execution_id": player.execution_id,
-			"playback_speed": player.playback_speed,
+			"playback_speed": eff_speed if is_finite(eff_speed) else player.playback_speed,
+			"base_playback_speed": player.playback_speed,
+			"playback_speed_scale": playback_speed_scale,
 			"elapsed_seconds": player.elapsed_seconds,
+			"real_elapsed_seconds": player.real_elapsed_seconds,
 		}
 	var transitions_debug := _inspect_transitions()
 	var route_strings: Array[String] = []
@@ -510,15 +562,21 @@ func _enter(state_id: StringName) -> void:
 		if animation_adapter != null and not animation_adapter.begin_action(state.action, state.blend_space, context.parameters, {}, use_blend):
 			context.fail(animation_adapter.last_error)
 			return
+		_initial_pose_synced = animation_adapter != null
 		player = ActionPlayer.new()
+		player.speed_scale_provider = effective_speed_scale
+		player.before_boundary = _on_before_boundary
 		player.activated.connect(_on_action_activated.bind(state.action))
 		player.deactivated.connect(_on_action_deactivated.bind(state.action))
 		player.boundary_processed.connect(_on_boundary)
 		player.looped.connect(_on_loop)
 		player.completed.connect(_on_completed)
-		if not player.play(state.action, context):
+		var started := player.play(state.action, context)
+		_initial_pose_synced = false
+		if not started:
 			context.fail("Could not start action %s" % state.action.id)
 	elif animation_adapter != null:
+		_initial_pose_synced = false
 		animation_adapter.hold()
 
 
@@ -881,12 +939,39 @@ func _action_completed() -> bool:
 	return _direct_completion_active or (player != null and player.finished)
 
 
+func _on_before_boundary(boundary_frame: float, action_elapsed: float) -> void:
+	if not running or player == null or animation_adapter == null or animation_adapter.is_direct_playing():
+		return
+	if _initial_pose_synced and is_equal_approx(boundary_frame, 0.0) and is_equal_approx(action_elapsed, 0.0):
+		_initial_pose_synced = false
+		_tick_synced_exec = player.execution_id
+		_tick_synced_frame = boundary_frame
+		_tick_synced_elapsed = action_elapsed
+		return
+	_initial_pose_synced = false
+	_sample_animation_at(boundary_frame, action_elapsed)
+
+
 func _sync_animation() -> void:
 	if animation_adapter != null and animation_adapter.is_direct_playing():
 		return
 	if animation_adapter != null and player != null and running:
-		if not animation_adapter.sample(player.frame, player.elapsed_seconds, context.parameters):
-			context.fail(animation_adapter.last_error)
+		var state := _states.get(current_state_id) as State
+		var force := state != null and state.blend_space != null
+		_sample_animation_at(player.frame, player.elapsed_seconds, force)
+
+
+func _sample_animation_at(sample_frame: float, sample_elapsed: float, force: bool = false) -> void:
+	if animation_adapter == null or player == null or not running:
+		return
+	if not force and _tick_synced_exec == player.execution_id and is_equal_approx(_tick_synced_frame, sample_frame) and is_equal_approx(_tick_synced_elapsed, sample_elapsed):
+		return
+	if not animation_adapter.sample(sample_frame, sample_elapsed, context.parameters):
+		context.fail(animation_adapter.last_error)
+		return
+	_tick_synced_exec = player.execution_id
+	_tick_synced_frame = sample_frame
+	_tick_synced_elapsed = sample_elapsed
 
 
 func _can_continue() -> bool:

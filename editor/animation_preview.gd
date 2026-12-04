@@ -86,7 +86,7 @@ func _ensure_scene() -> bool:
 	_play_button.text = "播放 / 暂停"
 	_play_button.focus_mode = Control.FOCUS_NONE
 	_play_button.theme_type_variation = "ToolbarButton"
-	_play_button.pressed.connect(func() -> void: playing = not playing)
+	_play_button.pressed.connect(_toggle_playback)
 	tools.add_child(_play_button)
 	_focus_button = Button.new()
 	_focus_button.text = "聚焦 F"
@@ -107,6 +107,15 @@ func _ensure_scene() -> bool:
 	_ensure_compact_tools()
 	_apply_compact_mode()
 	return true
+
+
+func _toggle_playback() -> void:
+	if clip == null or not is_instance_valid(rig):
+		playing = false
+		return
+	if not playing and not clip.looping and frame >= float(clip.total_frames) - 0.0001:
+		seek(0.0)
+	playing = not playing
 
 
 func set_compact_mode(enabled: bool) -> void:
@@ -234,9 +243,15 @@ func set_clip(value: Resource, space: Resource = null, parameters: Dictionary = 
 	# visible while allowing the author to inspect animation during a repair.
 	_configuration_errors = value.validate() if value != null else PackedStringArray()
 	var binding: Array = [value, Signature.signature(space) if space != null else ""]
-	if value != null: binding.append_array([value.animation_name, value.root_motion_track, value.total_frames, value.frames_per_second, value.speed, value.looping])
+	if value != null: binding.append_array([value.animation_name, value.root_motion_track, value.total_frames, value.frames_per_second])
 	if clip == value and binding == _binding:
-		if clip != null: seek(minf(frame, clip.total_frames))
+		if clip != null:
+			var timing_errors: PackedStringArray = clip.validate_timing()
+			if not timing_errors.is_empty():
+				playing = false
+				_set_status("; ".join(timing_errors), true)
+			else:
+				seek(minf(frame, clip.total_frames))
 		return
 	var same_clip := clip == value
 	var previous_frame := frame if same_clip else 0.0
@@ -310,6 +325,18 @@ func _process(delta: float) -> void:
 		release_camera()
 		return
 	if not playing or clip == null or not is_instance_valid(rig): return
+	if not is_finite(clip.speed) or clip.speed < 0.0:
+		playing = false
+		return
+	if clip.speed == 0.0:
+		return
 	_time += delta * clip.speed
-	var time := fposmod(_time, clip.duration_seconds()) if clip.looping else minf(_time, clip.duration_seconds())
-	seek(time * clip.frames_per_second)
+	var duration: float = clip.duration_seconds()
+	if clip.looping:
+		var time := fposmod(_time, duration)
+		seek(time * clip.frames_per_second)
+	elif _time >= duration:
+		seek(clip.total_frames)
+		playing = false
+	else:
+		seek(_time * clip.frames_per_second)

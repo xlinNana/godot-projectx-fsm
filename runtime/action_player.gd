@@ -12,12 +12,16 @@ signal activated(execution_id: int)
 signal deactivated(execution_id: int, reason: StringName)
 
 var frame: float = 0.0
-## Processed action time, including loops; excludes unprocessed boundary debt.
+## Processed action-clock time, including loops; scales with playback speed.
 var elapsed_seconds: float = 0.0
+## Real-world playing time; excludes paused (0x speed) ticks and unprocessed debt.
+var real_elapsed_seconds: float = 0.0
 var iteration: int = 0
 var finished: bool = false
 var running: bool = false
 var playback_speed: float = 1.0
+var speed_scale_provider: Callable
+var before_boundary: Callable
 var max_boundaries_per_advance: int = 256
 var pending_frames: float = 0.0
 var execution_id: int = 0
@@ -42,6 +46,7 @@ func play(definition: ActionClip, owner_context: Context) -> bool:
 	execution_id = context.new_execution()
 	frame = 0.0
 	elapsed_seconds = 0.0
+	real_elapsed_seconds = 0.0
 	iteration = 0
 	finished = false
 	running = true
@@ -59,16 +64,29 @@ func play(definition: ActionClip, owner_context: Context) -> bool:
 	return true
 
 
+func effective_playback_speed() -> float:
+	if not is_finite(playback_speed) or playback_speed < 0.0:
+		return NAN
+	var scale := 1.0
+	if speed_scale_provider.is_valid():
+		scale = float(speed_scale_provider.call())
+	if not is_finite(scale) or scale < 0.0:
+		return NAN
+	var result := playback_speed * scale
+	return result if is_finite(result) and result >= 0.0 else NAN
+
+
 func advance(delta: float) -> void:
 	if _advancing or not running or finished or context.cancel_requested:
 		return
-	if not is_finite(delta) or delta < 0.0 or not is_finite(playback_speed) or playback_speed < 0.0:
+	var effective_speed := effective_playback_speed()
+	if not is_finite(delta) or delta < 0.0 or not is_finite(effective_speed) or effective_speed < 0.0:
 		context.fail("Action time and speed must be finite and nonnegative")
 		return
 	# Pausing also freezes accumulated work from an earlier over-budget update.
-	if playback_speed == 0.0:
+	if effective_speed == 0.0:
 		return
-	var added_frames := delta * clip.frames_per_second * playback_speed
+	var added_frames := delta * clip.frames_per_second * effective_speed
 	if not is_finite(added_frames) or not is_finite(pending_frames + added_frames):
 		context.fail("Action time overflow")
 		return
@@ -84,6 +102,7 @@ func advance(delta: float) -> void:
 		var previous := frame
 		frame += step
 		elapsed_seconds = (float(iteration) * float(clip.total_frames) + frame) / clip.frames_per_second
+		real_elapsed_seconds += step / (clip.frames_per_second * effective_speed)
 		pending_frames = maxf(0.0, pending_frames - step)
 		_sync_context_playback()
 		_update_intervals(previous, frame)
@@ -157,7 +176,7 @@ func _sync_context_playback() -> void:
 	if context == null or clip == null or clip.total_frames <= 0:
 		return
 	var progress := clampf(frame / float(clip.total_frames), 0.0, 1.0)
-	context.set_action_playback(progress, elapsed_seconds, clip.looping)
+	context.set_action_playback(progress, real_elapsed_seconds, clip.looping)
 
 
 func _deactivate(reason: StringName) -> void:
@@ -177,8 +196,11 @@ func snapshot() -> Dictionary:
 	var active_ids: Array[StringName] = []
 	for entry in _active:
 		active_ids.append(entry.item.id)
+	var eff := effective_playback_speed()
 	return {"frame": frame, "iteration": iteration, "completed": finished,
 		"elapsed_seconds": elapsed_seconds,
+		"real_elapsed_seconds": real_elapsed_seconds,
+		"playback_speed": eff if is_finite(eff) else playback_speed,
 		"execution_id": execution_id, "pending_frames": pending_frames,
 		"behind": pending_frames > 0.00000001, "active_intervals": active_ids}
 
@@ -213,7 +235,14 @@ func _add_operation(position: int, order: int, item: Resource) -> void:
 
 
 func _process_boundary(position: int) -> void:
-	for operation in _operations[position]:
+	var ops: Array = _operations[position]
+	if ops.is_empty():
+		return
+	if before_boundary.is_valid():
+		before_boundary.call(frame, elapsed_seconds)
+		if context.cancel_requested:
+			return
+	for operation in ops:
 		if context.cancel_requested:
 			break
 		var item: Resource = operation.item
@@ -277,5 +306,7 @@ func _integrate_default_motion(from_seconds: float, to_seconds: float) -> void:
 
 
 func _info(item: Resource) -> Dictionary:
+	var eff := effective_playback_speed()
 	return {"execution_id": execution_id, "action_id": clip.id, "item_id": item.id,
-		"frame": frame, "iteration": iteration, "playback_speed": playback_speed, "track": item.track}
+		"frame": frame, "iteration": iteration,
+		"playback_speed": eff if is_finite(eff) else playback_speed, "track": item.track}

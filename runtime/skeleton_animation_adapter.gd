@@ -260,11 +260,12 @@ func play_animation(
 		last_error = "; ".join(errors)
 		return false
 	var anim := animation_player.get_animation(animation_name)
+	var fps := Clip.default_frames_per_second()
 	var clip := Clip.new()
 	clip.id = StringName("_direct_" + String(animation_name))
 	clip.animation_name = animation_name
-	clip.frames_per_second = 30.0
-	clip.total_frames = maxi(1, int(round(maxf(anim.length, 1.0 / 30.0) * 30.0)))
+	clip.frames_per_second = fps
+	clip.total_frames = maxi(1, int(round(maxf(anim.length, 1.0 / fps) * fps)))
 	clip.looping = looping
 	clip.speed = speed
 	if not begin_action(clip, null, {}, blend_override, true):
@@ -281,19 +282,32 @@ func play_animation(
 	return true
 
 
-func step_direct(delta: float) -> bool:
+func external_speed_scale() -> float:
+	if is_instance_valid(animation_player):
+		return float(animation_player.speed_scale)
+	return 1.0
+
+
+func step_direct(delta: float, external_scale: float = 1.0) -> bool:
 	if not _direct_active or _direct_clip == null:
 		return false
-	if not is_finite(delta) or delta < 0.0:
-		last_error = "Direct animation delta must be finite and nonnegative"
+	var player_scale := external_speed_scale()
+	if not is_finite(delta) or delta < 0.0 or not is_finite(external_scale) or external_scale < 0.0 or not is_finite(player_scale) or player_scale < 0.0:
+		last_error = "Direct animation delta and speed must be finite and nonnegative"
+		return false
+	var effective_speed := _direct_speed * external_scale * player_scale
+	if not is_finite(effective_speed) or effective_speed < 0.0:
+		last_error = "Direct animation speed must be finite and nonnegative"
+		return false
+	if effective_speed == 0.0:
 		return false
 	var total := float(maxi(1, _direct_clip.total_frames))
 	if _direct_holding:
-		_direct_elapsed += delta
+		_direct_elapsed += delta * effective_speed
 		sample(total, _direct_elapsed, {})
 		return false
-	_direct_elapsed += delta
-	_direct_frame += delta * _direct_clip.frames_per_second * _direct_speed
+	_direct_elapsed += delta * effective_speed
+	_direct_frame += delta * _direct_clip.frames_per_second * effective_speed
 	if _direct_looping:
 		_direct_frame = fposmod(_direct_frame, total)
 		sample(_direct_frame, _direct_elapsed, {})
@@ -468,6 +482,8 @@ func sample(frame: float, elapsed_seconds: float, parameters: Dictionary = {}) -
 	tree.set("parameters/blend/blend_amount", blend_weight)
 	tree.set("parameters/seek/seek_request", time)
 	tree.advance(0.0)
+	if is_instance_valid(skeleton):
+		skeleton.force_update_all_bone_transforms()
 	return true
 
 

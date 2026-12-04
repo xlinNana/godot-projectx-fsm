@@ -211,6 +211,8 @@ static func _character_fsm(speed: float) -> Definition:
 	var clip := Clip.new()
 	clip.id = &"move"
 	clip.display_name = "移动"
+	clip.frames_per_second = Clip.default_frames_per_second()
+	clip.total_frames = maxi(1, roundi(clip.frames_per_second))
 	clip.looping = true
 	var interval := Interval.new()
 	interval.id = &"movement"

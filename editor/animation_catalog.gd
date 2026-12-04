@@ -10,19 +10,19 @@ static var _import_dest_cache: Dictionary = {}
 
 static func snapshot(profile: Resource, force: bool = false, check_disk: bool = false) -> Dictionary:
 	_prune()
-	if profile == null: return _result(PackedStringArray(), "")
+	if profile == null: return _result(PackedStringArray(), "", {})
 	var visual = profile.get("visual_profile")
-	if not visual is Resource: return _result(PackedStringArray(), "")
+	if not visual is Resource: return _result(PackedStringArray(), "", {})
 	var id: int = visual.get_instance_id()
 	var previous: Dictionary = _cache.get(id, {})
 	if not force and not previous.is_empty():
 		var mem_sig := _memory_signature(visual, previous.get("dependencies", []))
 		if previous.get("mem_sig") == mem_sig and not check_disk:
-			return _result(previous.names, previous.error)
+			return _result(previous.names, previous.error, previous.get("lengths", {}))
 	var signature := _signature(visual, previous.get("dependencies", []))
 	if not force and not previous.is_empty() and previous.signature == signature:
 		previous["mem_sig"] = _memory_signature(visual, previous.get("dependencies", []))
-		return _result(previous.names, previous.error)
+		return _result(previous.names, previous.error, previous.get("lengths", {}))
 	var libraries: Dictionary = visual.get("animation_libraries").duplicate()
 	var dependencies: Array[WeakRef] = []
 	var source_states := {}
@@ -67,23 +67,37 @@ static func snapshot(profile: Resource, force: bool = false, check_disk: bool = 
 			# same-name library, including one explicitly mounted in the prefab.
 			libraries[StringName(name)] = extracted.libraries[key]
 	var unique := {}
+	var lengths := {}
 	for key in libraries:
 		var library = libraries[key]
 		if not library is AnimationLibrary: continue
 		for animation_name in library.get_animation_list():
 			if animation_name == &"RESET": continue
-			unique[(String(key) + "/" if not String(key).is_empty() else "") + String(animation_name)] = true
+			var full_name := (String(key) + "/" if not String(key).is_empty() else "") + String(animation_name)
+			unique[full_name] = true
+			var anim: Animation = (library as AnimationLibrary).get_animation(animation_name)
+			if anim != null and is_finite(anim.length) and anim.length > 0.0:
+				lengths[full_name] = float(anim.length)
 	var names := PackedStringArray(unique.keys())
 	names.sort()
 	var error := "\n".join(errors)
 	_cache[id] = {"visual": weakref(visual), "signature": _signature(visual, dependencies),
 		"mem_sig": _memory_signature(visual, dependencies),
-		"dependencies": dependencies, "source_states": source_states, "names": names.duplicate(), "error": error}
-	return _result(names, error)
+		"dependencies": dependencies, "source_states": source_states, "names": names.duplicate(),
+		"lengths": lengths.duplicate(), "error": error}
+	return _result(names, error, lengths)
 
 
-static func _result(names: PackedStringArray, error: String) -> Dictionary:
-	return {"names": names.duplicate(), "error": error}
+static func animation_length(profile: Resource, animation_name: StringName, force: bool = false) -> float:
+	if profile == null or animation_name.is_empty():
+		return 0.0
+	var snap := snapshot(profile, force)
+	var lengths: Dictionary = snap.get("lengths", {})
+	return float(lengths.get(String(animation_name), 0.0))
+
+
+static func _result(names: PackedStringArray, error: String, lengths: Dictionary = {}) -> Dictionary:
+	return {"names": names.duplicate(), "error": error, "lengths": lengths.duplicate()}
 
 
 static func _memory_signature(visual: Resource, dependencies: Array) -> Array:

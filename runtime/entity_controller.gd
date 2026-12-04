@@ -18,6 +18,11 @@ signal execution_failed(message: String)
 @export var autostart: bool = true
 @export var automatic_physics: bool = true
 @export var automatic_frame: bool = true
+@export var playback_speed_scale: float = 1.0:
+	set(value):
+		playback_speed_scale = value
+		if is_instance_valid(fsm):
+			fsm.playback_speed_scale = value
 ## Paths are relative to this controller and belong to the scene, not a template.
 @export var capability_paths: Dictionary[StringName, NodePath] = {}
 
@@ -96,6 +101,7 @@ func initialize(capabilities: Dictionary = {}, animation_adapter: Node = null) -
 	fsm.name = "FSM"
 	fsm.automatic_physics = false
 	fsm.animation_adapter = animation_adapter
+	fsm.playback_speed_scale = playback_speed_scale
 	fsm.execution_failed.connect(_on_runner_failed)
 	add_child(fsm)
 	if _profile.blackboard_schema != null:
@@ -286,6 +292,23 @@ func send_event(name: StringName, payload: Dictionary = {}, execution_id: int = 
 
 func press_input(action: StringName) -> bool:
 	return fsm != null and fsm.press_input(action)
+
+
+func set_playback_speed_scale(scale: float) -> bool:
+	if not is_finite(scale) or scale < 0.0:
+		return _fail("Playback speed scale must be finite and nonnegative")
+	playback_speed_scale = scale
+	return true
+
+
+func get_playback_speed_scale() -> float:
+	return fsm.get_playback_speed_scale() if is_instance_valid(fsm) else playback_speed_scale
+
+
+func set_action_playback_speed(speed: float) -> bool:
+	if not is_finite(speed) or speed < 0.0:
+		return _fail("Action playback speed must be finite and nonnegative")
+	return fsm != null and fsm.set_action_playback_speed(speed)
 
 
 func send_blueprint_event(name: StringName, payload: Dictionary = {}, target_execution: int = 0, expected_session: int = -1, target_activation: int = 0) -> bool:

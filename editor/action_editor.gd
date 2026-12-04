@@ -7,6 +7,8 @@ const Preview = preload("res://addons/projectx_fsm/editor/animation_preview.gd")
 const AnimationPicker = preload("res://addons/projectx_fsm/editor/animation_picker.gd")
 const WorkspaceTheme = preload("res://addons/projectx_fsm/editor/timeline_theme.gd")
 const ConfigDrawer = preload("res://addons/projectx_fsm/editor/config_drawer.gd")
+const ActionTiming = preload("res://addons/projectx_fsm/editor/action_timing.gd")
+const ActionClip = preload("res://addons/projectx_fsm/resources/action_clip.gd")
 const Track = preload("res://addons/projectx_fsm/resources/action_track.gd")
 const TagBridge = preload("res://addons/projectx_fsm/editor/tag_bridge.gd")
 const LEGACY_TOOL_LABELS := ["新增帧事件", "新增区间", "删除所选项", "删除所选轨道项", "新增轨道", "新增蓝图轨道", "新增蓝图区间"]
@@ -21,6 +23,7 @@ signal track_create_requested(kind: int)
 signal inspect_state_requested
 signal inspect_action_requested
 signal sync_timing_requested(fps: float)
+signal speed_change_requested(speed: float)
 var timeline: Control
 var preview: Control
 var tools: HBoxContainer
@@ -30,10 +33,20 @@ var _action_config_button: Button
 var _state_config_button: Button
 var _timing_toggle: Button
 var _timing_expanded: bool = false
+var _timing_manual_expanded: bool = false
+var _timing_auto_expanded: bool = false
+var _timing_mismatched: bool = false
+var _timing_dismissed_key: Array = []
+var _timing_fps_clip: Resource
+var _timing_fps_clip_value: float = 0.0
 var _timing_tools: HFlowContainer
 var _timing_fps: SpinBox
 var _sync_timing: Button
 var _timing_summary: Label
+var _speed_divider: VSeparator
+var _speed_label: Label
+var _speed_spin: SpinBox
+var _syncing_speed: bool = false
 var _body_split: HSplitContainer
 var _split: VSplitContainer
 var _track_area: Control
@@ -150,13 +163,21 @@ func _ensure_config_drawer() -> void:
 		config_drawer = ConfigDrawer.new()
 		config_drawer.name = "TimelineConfigDrawer"
 	if is_instance_valid(_body_split):
+		var needs_sort := false
 		if config_drawer.get_parent() != _body_split:
 			if config_drawer.get_parent() != null:
 				config_drawer.reparent(_body_split, false)
 			else:
 				_body_split.add_child(config_drawer)
-		_body_split.move_child(config_drawer, 1)
-		config_drawer.set_docked(true)
+			needs_sort = true
+		if config_drawer.get_index() != 1:
+			_body_split.move_child(config_drawer, 1)
+			needs_sort = true
+		if not config_drawer.is_docked():
+			config_drawer.set_docked(true)
+			needs_sort = true
+		if needs_sort:
+			_body_split.queue_sort()
 
 
 func get_config_drawer() -> Control:
@@ -222,6 +243,54 @@ func _ensure_navigation() -> void:
 		_state_config_button.tooltip_text = "打开所属 State 配置抽屉。"
 		_state_config_button.pressed.connect(func() -> void: inspect_state_requested.emit())
 		tools.add_child(_state_config_button)
+	if not is_instance_valid(_speed_divider):
+		_speed_divider = tools.get_node_or_null("ActionSpeedDivider") as VSeparator
+		if _speed_divider == null:
+			_speed_divider = VSeparator.new()
+			_speed_divider.name = "ActionSpeedDivider"
+			_speed_divider.size_flags_vertical = Control.SIZE_SHRINK_CENTER
+			_speed_divider.custom_minimum_size.y = 18
+			tools.add_child(_speed_divider)
+	if not is_instance_valid(_speed_label):
+		_speed_label = tools.get_node_or_null("ActionSpeedLabel") as Label
+		if _speed_label == null:
+			_speed_label = Label.new()
+			_speed_label.name = "ActionSpeedLabel"
+			_speed_label.theme_type_variation = "TimelineMutedLabel"
+			tools.add_child(_speed_label)
+	_speed_label.text = "动画倍速"
+	_speed_label.size_flags_vertical = Control.SIZE_SHRINK_CENTER
+	if not is_instance_valid(_speed_spin):
+		_speed_spin = tools.get_node_or_null("ActionSpeedSpin") as SpinBox
+		if _speed_spin == null:
+			_speed_spin = SpinBox.new()
+			_speed_spin.name = "ActionSpeedSpin"
+			_speed_spin.min_value = 0.0
+			_speed_spin.max_value = 10.0
+			_speed_spin.step = 0.05
+			_speed_spin.allow_greater = true
+			_speed_spin.suffix = "×"
+			_speed_spin.tooltip_text = "动作默认播放倍率（同时缩放动画、区间与帧事件；0 为暂停）。修改支持撤销重做。"
+			tools.add_child(_speed_spin)
+	_speed_spin.size_flags_vertical = Control.SIZE_SHRINK_CENTER
+	_speed_spin.custom_minimum_size = Vector2(68, 22)
+	var speed_edit := _speed_spin.get_line_edit()
+	if is_instance_valid(speed_edit):
+		speed_edit.custom_minimum_size = Vector2(0, 22)
+		speed_edit.add_theme_font_size_override("font_size", 12)
+		speed_edit.add_theme_stylebox_override("normal", WorkspaceTheme.input_surface(false, Vector2(6, 1)))
+		speed_edit.add_theme_stylebox_override("focus", WorkspaceTheme.input_surface(true, Vector2(6, 1)))
+		speed_edit.add_theme_stylebox_override("read_only", WorkspaceTheme.surface(WorkspaceTheme.BG, WorkspaceTheme.BORDER_SUBTLE, WorkspaceTheme.RADIUS_SM, Vector2(6, 1)))
+	if not _speed_spin.value_changed.is_connected(_on_speed_spin_changed):
+		_speed_spin.value_changed.connect(_on_speed_spin_changed)
+
+
+func _on_speed_spin_changed(value: float) -> void:
+	if _syncing_speed: return
+	var clip: Resource = timeline.clip if is_instance_valid(timeline) else null
+	if clip == null or not is_finite(value) or value < 0.0: return
+	if is_equal_approx(float(clip.speed), value): return
+	speed_change_requested.emit(value)
 
 
 func _ensure_header_margins() -> void:
@@ -487,8 +556,10 @@ func _ensure_timing_tools() -> void:
 		_timing_toggle.toggle_mode = true
 		_timing_toggle.theme_type_variation = "ToolbarButton"
 		_timing_toggle.tooltip_text = "展开动画时长同步设置与时长、实际速度说明。"
-	if not _timing_toggle.toggled.is_connected(set_timing_expanded):
-		_timing_toggle.toggled.connect(set_timing_expanded)
+	if _timing_toggle.toggled.is_connected(set_timing_expanded):
+		_timing_toggle.toggled.disconnect(set_timing_expanded)
+	if not _timing_toggle.toggled.is_connected(_on_timing_toggled):
+		_timing_toggle.toggled.connect(_on_timing_toggled)
 	if not is_instance_valid(_timing_tools):
 		_timing_tools = HFlowContainer.new()
 		_timing_tools.name = "AnimationTimingTools"
@@ -503,23 +574,44 @@ func _ensure_timing_tools() -> void:
 		_timing_fps.min_value = 1
 		_timing_fps.max_value = 240
 		_timing_fps.allow_greater = true
-		_timing_fps.value = 60
-		_timing_fps.tooltip_text = "点击同步时使用的编辑帧率；60 FPS 动画可在此按 60 帧精度配置事件。修改此数值本身不会改动动作。"
+		_timing_fps.value = ActionClip.default_frames_per_second()
+		_timing_fps.tooltip_text = "点击同步时使用的逻辑编辑帧率（默认跟随当前动作或项目设置中的统一逻辑帧率）。修改此数值本身不会改动动作。"
 		_timing_tools.add_child(_timing_fps)
 		_sync_timing = Button.new()
 		_sync_timing.text = "按动画时长同步"
 		_sync_timing.focus_mode = Control.FOCUS_NONE
 		_sync_timing.theme_type_variation = "TimelinePrimaryButton"
-		_sync_timing.tooltip_text = "以绑定动画的秒数和目标 FPS 计算总帧数；事件和区间按比例调整，保留对应动画位置。支持一次撤销，不修改播放倍率或源动画。"
+		_sync_timing.tooltip_text = "以绑定动画的真实秒数和目标 FPS 计算总帧数；事件和区间按比例调整，保留对应动画位置。支持一次撤销，不修改播放倍率或源动画。"
 		_sync_timing.pressed.connect(func() -> void: sync_timing_requested.emit(_timing_fps.value))
 		_timing_tools.add_child(_sync_timing)
 		_timing_summary = Label.new()
 		_timing_summary.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
-		_timing_summary.tooltip_text = "整段动画映射到动作时间轴。实际速度 = 动画秒数 ÷ 动作秒数 × 默认播放倍率。FBX 导入的采样 FPS 不决定播放速度。"
+		_timing_summary.tooltip_text = "整段动画映射到动作时间轴。实际速度 = 动画秒数 ÷ 动作秒数 × 默认播放倍率。FBX 导入的烘焙 FPS 仅影响采样精度，不决定逻辑帧率。"
 		add_child(_timing_summary)
 		move_child(_timing_summary, picker_row.get_index() + 2)
 	_apply_timing_visibility()
 	_process(0)
+
+
+func _on_timing_toggled(expanded: bool) -> void:
+	if expanded:
+		_timing_manual_expanded = true
+		_timing_auto_expanded = false
+		_timing_dismissed_key.clear()
+	else:
+		_timing_manual_expanded = false
+		_timing_auto_expanded = false
+		if _timing_mismatched:
+			_timing_dismissed_key = _current_mismatch_key()
+	set_timing_expanded(expanded)
+
+
+func _current_mismatch_key() -> Array:
+	var clip: Resource = preview.clip if is_instance_valid(preview) else null
+	var seconds: float = preview.bound_animation_seconds() if is_instance_valid(preview) else 0.0
+	if clip == null:
+		return []
+	return [clip, clip.animation_name, snappedf(seconds, 0.001), clip.total_frames, snappedf(clip.frames_per_second, 0.01)]
 
 
 func set_timing_expanded(expanded: bool) -> void:
@@ -534,23 +626,89 @@ func _apply_timing_visibility() -> void:
 		if is_instance_valid(control): control.visible = expanded
 	if is_instance_valid(_timing_toggle):
 		_timing_toggle.set_pressed_no_signal(_timing_expanded)
-		_timing_toggle.text = "动画同步 ▾" if _timing_expanded else "动画同步 ▸"
+		var prefix := "⚠ " if _timing_mismatched else ""
+		_timing_toggle.text = (prefix + "动画同步 ▾") if _timing_expanded else (prefix + "动画同步 ▸")
+		if _timing_mismatched:
+			_timing_toggle.add_theme_color_override("font_color", WorkspaceTheme.AMBER)
+			_timing_toggle.add_theme_color_override("font_hover_color", WorkspaceTheme.AMBER.lightened(0.15))
+			_timing_toggle.add_theme_color_override("font_pressed_color", WorkspaceTheme.AMBER)
+		else:
+			_timing_toggle.remove_theme_color_override("font_color")
+			_timing_toggle.remove_theme_color_override("font_hover_color")
+			_timing_toggle.remove_theme_color_override("font_pressed_color")
+
+
+func _sync_speed_control(clip: Resource) -> void:
+	if not is_instance_valid(_speed_spin):
+		return
+	var valid := clip != null
+	_speed_spin.editable = valid
+	if not valid:
+		return
+	var line_edit := _speed_spin.get_line_edit()
+	if is_instance_valid(line_edit) and line_edit.has_focus():
+		return
+	var target := float(clip.speed) if is_finite(clip.speed) and clip.speed >= 0.0 else 1.0
+	if not is_equal_approx(_speed_spin.value, target):
+		_syncing_speed = true
+		_speed_spin.set_value_no_signal(target)
+		_syncing_speed = false
 
 
 func _process(_delta: float) -> void:
 	if not is_instance_valid(_timing_toggle): _ensure_timing_tools()
+	var active_clip: Resource = timeline.clip if is_instance_valid(timeline) else (preview.clip if is_instance_valid(preview) else null)
+	_sync_speed_control(active_clip)
 	if not is_instance_valid(_timing_summary) or not is_instance_valid(preview): return
 	var seconds: float = preview.bound_animation_seconds()
 	var clip: Resource = preview.clip
+	if clip != null and is_instance_valid(_timing_fps):
+		var clip_fps := float(clip.frames_per_second) if is_finite(clip.frames_per_second) and clip.frames_per_second > 0.0 else ActionClip.default_frames_per_second()
+		if _timing_fps_clip != clip or not is_equal_approx(_timing_fps_clip_value, clip_fps):
+			_timing_fps_clip = clip
+			_timing_fps_clip_value = clip_fps
+			var fps_edit := _timing_fps.get_line_edit()
+			if not (is_instance_valid(fps_edit) and fps_edit.has_focus()):
+				_timing_fps.set_value_no_signal(clip_fps)
 	_sync_timing.disabled = seconds <= 0.0
 	if seconds <= 0.0 or clip == null:
+		_set_timing_mismatch(false)
+		_timing_summary.remove_theme_color_override("font_color")
 		_timing_summary.text = "先绑定有效动画，再按动画时长同步时间轴。"
 		return
 	if clip.total_frames <= 0 or not is_finite(clip.frames_per_second) or clip.frames_per_second <= 0:
+		_set_timing_mismatch(false)
+		_timing_summary.remove_theme_color_override("font_color")
 		_timing_summary.text = "请配置有效的动作总帧数与编辑帧率。"
 		return
 	var duration: float = clip.duration_seconds()
-	_timing_summary.text = "源动画 %.3f 秒 · 动作 %.3f 秒（%s 帧 / %s FPS）· 实际速度 %.3f×" % [seconds, duration, clip.total_frames, clip.frames_per_second, seconds / duration * clip.speed]
+	var mismatched := ActionTiming.is_duration_mismatched(clip, seconds)
+	_set_timing_mismatch(mismatched)
+	if mismatched:
+		_timing_summary.add_theme_color_override("font_color", WorkspaceTheme.AMBER)
+		_timing_summary.text = "⚠ 动作时长 %.3f 秒与源动画 %.3f 秒不一致（%s 帧 / %s FPS · 实际速度 %.3f×）" % [duration, seconds, clip.total_frames, clip.frames_per_second, seconds / duration * clip.speed]
+	else:
+		_timing_summary.remove_theme_color_override("font_color")
+		_timing_summary.text = "源动画 %.3f 秒 · 动作 %.3f 秒（%s 帧 / %s FPS）· 实际速度 %.3f×" % [seconds, duration, clip.total_frames, clip.frames_per_second, seconds / duration * clip.speed]
+
+
+func _set_timing_mismatch(mismatched: bool) -> void:
+	var changed := _timing_mismatched != mismatched
+	_timing_mismatched = mismatched
+	if mismatched:
+		var key := _current_mismatch_key()
+		if not _timing_expanded and not _timeline_maximized and key != _timing_dismissed_key:
+			_timing_auto_expanded = true
+			_timing_expanded = true
+			changed = true
+	else:
+		_timing_dismissed_key.clear()
+		if _timing_auto_expanded and not _timing_manual_expanded:
+			_timing_auto_expanded = false
+			_timing_expanded = false
+			changed = true
+	if changed:
+		_apply_timing_visibility()
 
 
 func get_host_window() -> Window:
@@ -630,6 +788,8 @@ func after_reparent() -> void:
 
 
 func suspend() -> void:
+	_timing_manual_expanded = false
+	_timing_auto_expanded = false
 	set_timing_expanded(false)
 	if is_instance_valid(config_drawer) and config_drawer.is_open():
 		config_drawer.close_drawer(false)

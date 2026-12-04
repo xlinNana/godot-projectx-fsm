@@ -2581,21 +2581,23 @@ class AnimationBlendEditorPanel extends VBoxContainer:
 				return {"clip": existing_clip, "blend_space": bs}
 			var synth := Clip.new()
 			synth.id = StringName("_preview_bs_" + String(key))
-			synth.frames_per_second = 30.0
+			var synth_fps := Clip.default_frames_per_second()
+			synth.frames_per_second = synth_fps
 			var anim_len := 1.0
 			if bs != null and not bs.points.is_empty() and bs.points[0] != null and player.has_animation(bs.points[0].animation_name):
 				anim_len = maxf(player.get_animation(bs.points[0].animation_name).length, 0.25)
-			synth.total_frames = maxi(1, roundi(anim_len * 30.0))
+			synth.total_frames = maxi(1, roundi(anim_len * synth_fps))
 			synth.looping = true
 			return {"clip": synth, "blend_space": bs}
 		if key.is_empty() or player == null or not player.has_animation(key):
 			return {}
 		var anim := player.get_animation(key)
+		var clip_fps := Clip.default_frames_per_second()
 		var clip := Clip.new()
 		clip.id = StringName("_preview_" + String(key))
 		clip.animation_name = key
-		clip.frames_per_second = 30.0
-		clip.total_frames = maxi(1, roundi(maxf(anim.length, 0.1) * 30.0))
+		clip.frames_per_second = clip_fps
+		clip.total_frames = maxi(1, roundi(maxf(anim.length, 0.1) * clip_fps))
 		clip.looping = true
 		clip.speed = 1.0
 		return {"clip": clip, "blend_space": null}

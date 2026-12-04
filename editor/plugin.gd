@@ -4,6 +4,7 @@ extends EditorPlugin
 const DocumentWorkspace = preload("res://addons/projectx_fsm/editor/document_workspace.gd")
 const Definition = preload("res://addons/projectx_fsm/resources/fsm_definition.gd")
 const Profile = preload("res://addons/projectx_fsm/resources/entity_profile.gd")
+const ActionClip = preload("res://addons/projectx_fsm/resources/action_clip.gd")
 const BlendConfig = preload("res://addons/projectx_fsm/resources/animation_blend_config.gd")
 const Interval = preload("res://addons/projectx_fsm/resources/action_interval.gd")
 const BlueprintBehavior = preload("res://addons/projectx_blueprint/interval_behavior.gd")
@@ -36,6 +37,7 @@ var _animation_context_poll: float = 0.0
 
 func _enter_tree() -> void:
 	add_to_group("projectx_fsm_plugin")
+	_ensure_project_settings()
 	_ensure_workspace()
 	_ensure_inspector_localization()
 	prefab_inspector = preload("res://addons/projectx_fsm/editor/prefab_inspector.gd").new()
@@ -77,6 +79,19 @@ func _run_prefab_editor_test() -> void:
 func _run_timeline_window_test() -> void:
 	_prefab_test = load("res://tests/prefab/timeline_window_tests.gd").new()
 	_prefab_test.run(self)
+
+
+func _ensure_project_settings() -> void:
+	var key := ActionClip.DEFAULT_FPS_SETTING
+	if not ProjectSettings.has_setting(key):
+		ProjectSettings.set_setting(key, ActionClip.FALLBACK_DEFAULT_FPS)
+	ProjectSettings.set_initial_value(key, ActionClip.FALLBACK_DEFAULT_FPS)
+	ProjectSettings.add_property_info({
+		"name": key,
+		"type": TYPE_FLOAT,
+		"hint": PROPERTY_HINT_RANGE,
+		"hint_string": "1,240,1,or_greater",
+	})
 
 
 func _ensure_workspace() -> void:

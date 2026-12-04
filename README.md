@@ -115,9 +115,9 @@ FSM、蓝图与时间轴的统一视觉令牌定义在 `editor/timeline_theme.gd
 
 动作页标题始终显示所属 State 的名称；配置页同时显示动作关联的 State。新建动作默认沿用 State 名称，已有动作的自定义名称和标识保留。动作页上方“编辑所属 State”和“编辑动作配置”可直接切换配置页，无需退出动作页。
 
-绑定动画后，点击角色动画选择行右侧的“动画同步”展开设置，再选择“同步目标 FPS”并点击“按动画时长同步”。同步设置与时长说明默认折叠，离开动作页后自动收起。目标 FPS 默认 60；系统按动画真实秒数计算总帧数，并按比例调整帧事件与区间，使它们继续对应相同动画位置，整次修改支持一次撤销。同步不会修改播放倍率、循环设置或源 Animation；总帧数按最近整数取整，最短一帧。现有时间轴不会因浏览预览或修改目标 FPS 自动变化。
+项目设置 `projectx_fsm/timing/default_frames_per_second`（默认 `30.0`）定义工程统一的逻辑编辑帧率。新建空动作首次绑定动画时，系统自动按 `源动画真实秒数 × 工程统一逻辑帧率` 推算总帧数（例如 60 FPS 烘焙的 1 秒动画在 30 FPS 工程下仍展示为 1.0 秒 / 30 逻辑帧 / 1.0× 原速，不丢失 60 FPS 骨架插值精度）。调整播放速度请使用时间轴工具栏的「动画倍速」控件（支持撤销重做且预览平滑生效）；直接修改 `total_frames` 视为调整采样精度，系统会自动按比例同步缩放已有帧事件与区间（若缩小导致同轨区间重叠则拦截并还原原值）。当检测到动作时长与源动画真实秒数不一致时，顶部「⚠ 动画同步」自动展开同一块同步栏并高亮提示，点击其中唯一的「按动画时长同步」按钮即可按目标 FPS（默认跟随当前动作或工程统一帧率）一次性对齐；对齐后自动折叠恢复常态。
 
-动画完整映射到动作时间轴，因此实际动画速度 = 源动画秒数 ÷（总帧数 ÷ 编辑帧率）× 默认播放倍率。展开“动画同步”后显示源动画秒数、动作秒数与实际速度，避免把默认的一秒动作误当成源动画原速。相同时长下，将编辑 FPS 从 60 改为 30 时总帧数相应减半。FBX 导入的烘焙 FPS 决定采样密度，编辑 FPS 决定事件精度，两者均不应单独用来判断动作速度。
+动画完整映射到动作时间轴，因此实际动画速度 = 源动画秒数 ÷（总帧数 ÷ 编辑帧率）× 默认播放倍率。FBX 导入的烘焙 FPS 决定采样密度，编辑 FPS 决定逻辑事件精度，两者均不应单独用来判断动作速度。
 
 动作与融合预览使用独立 SubViewport 中的临时 3D 场景，包含角色实例、相机、灯光和环境，不写入当前关卡或生成临时场景文件。首次载入模型时按蒙皮后顶点范围自动取景，支持 Z-up FBX 骨架和不同尺寸角色。切换动作、拖动时间轴和修改参数保留手动视角；点击“聚焦 F”重新包围当前姿态，点击“重置视角”恢复默认观察方向。关闭预览时释放临时世界。
 
@@ -206,6 +206,8 @@ Single 别名的融合解析使用所引用状态的动画；Normal / AnyState �
 组合 FSM 与蓝图时使用 `PXEntityController`。需要手动装配能力时，关闭 `autostart`，先调用 `register_action`、`register_feedback`、`bind_capability`，再 `initialize(capabilities, animation_adapter)` 和 `start(feedback)`。手动物理更新时关闭 `automatic_physics`，每轮调用一次 `step(delta, feedback, events)`；手动帧更新时关闭 `automatic_frame`，调用 `frame(delta)`。`send_event` 投递 FSM 事件，`send_blueprint_event` 投递蓝图业务事件。
 
 Runner 默认在物理更新中推进。手动控制时将 `automatic_physics` 设为 false，再调用 `advance(delta)`；不要同时使用两种推进方式。每个 Runner 必须使用独立的 Context。
+
+运行时可通过 `PXFsmRunner`、`PXEntityController`、`PXEntityPrefab` 或 `PXCharacterBody` 的 `playback_speed_scale` / `set_playback_speed_scale(scale)` 动态调整实体级播放倍率（默认 `1.0`，支持 `0.0` 顿帧且跨状态切换保持），并与 `PXActionClip.speed` 及受管 `AnimationPlayer.speed_scale` 统一叠乘驱动动作时钟、动画采样、融合进度、区间与帧事件（蓝图 `play_animation` 同样纳入叠乘；负值或非有限值会明确报错停止）。每个帧边界触发帧事件或区间 `begin/end` 前，适配器都会将骨架精确采样并刷新到对应边界帧，确保高倍率跨多帧推进时骨骼挂点与事件严格同步；`PLAYBACK_DURATION` 的「实际时间（秒）」模式按真实播放秒数统计（0 倍顿帧时暂停累加），过渡融合时长则统一按动作时间推进。
 
 `state_entered`、`state_exited`、`transitioned`、`notification_emitted` 和 `execution_failed` 提供外部通知。`notification_emitted` 中的 `event_received` 表示本次安全边界收取的事件，不是递归分发。回调可以发送事件或调用 `stop()`，不能在回调中重入更新或重启。
 

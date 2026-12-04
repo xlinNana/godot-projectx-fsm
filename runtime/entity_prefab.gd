@@ -103,6 +103,10 @@ signal execution_failed(message: String)
 	set(value):
 		automatic_frame = value
 		if is_instance_valid(controller): controller.automatic_frame = value
+@export var playback_speed_scale: float = 1.0:
+	set(value):
+		playback_speed_scale = value
+		if is_instance_valid(controller): controller.playback_speed_scale = value
 
 var controller: Controller
 var fsm: Node:
@@ -332,6 +336,7 @@ func _initialize_runtime() -> bool:
 	controller.autostart = false
 	controller.automatic_physics = automatic_physics
 	controller.automatic_frame = automatic_frame
+	controller.playback_speed_scale = playback_speed_scale
 	controller.execution_failed.connect(_on_execution_failed)
 	controller.context_created.connect(func(created: RefCounted) -> void: context_created.emit(created))
 	for id in _actions: controller.register_action(id, _actions[id].inputs, _actions[id].handler, _actions[id].get("defaults", {}))
@@ -394,6 +399,23 @@ func send_event(event: StringName, payload: Dictionary = {}, execution_id: int =
 
 func press_input(action: StringName) -> bool:
 	return is_instance_valid(controller) and controller.press_input(action)
+
+
+func set_playback_speed_scale(scale: float) -> bool:
+	if not is_finite(scale) or scale < 0.0:
+		return _fail("播放倍率必须为非负有限值")
+	playback_speed_scale = scale
+	return true
+
+
+func get_playback_speed_scale() -> float:
+	return controller.get_playback_speed_scale() if is_instance_valid(controller) else playback_speed_scale
+
+
+func set_action_playback_speed(speed: float) -> bool:
+	if not is_finite(speed) or speed < 0.0:
+		return _fail("动作播放倍率必须为非负有限值")
+	return is_instance_valid(controller) and controller.set_action_playback_speed(speed)
 
 
 func send_blueprint_event(event: StringName, payload: Dictionary = {}, target_execution: int = 0, expected_session: int = -1, target_activation: int = 0) -> bool:

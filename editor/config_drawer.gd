@@ -337,16 +337,9 @@ func set_drawer_width(px: float) -> void:
 
 func set_docked(enabled: bool) -> void:
 	_ensure_ui()
+	var changed := _docked != enabled
 	_docked = enabled
 	if _docked:
-		anchor_left = 0.0
-		anchor_top = 0.0
-		anchor_right = 0.0
-		anchor_bottom = 0.0
-		offset_left = 0.0
-		offset_top = 0.0
-		offset_right = 0.0
-		offset_bottom = 0.0
 		size_flags_vertical = Control.SIZE_EXPAND_FILL
 		size_flags_horizontal = Control.SIZE_EXPAND_FILL
 		size_flags_stretch_ratio = 1.0
@@ -357,6 +350,10 @@ func set_docked(enabled: bool) -> void:
 		_resize_handle.visible = false
 		visible = true
 		_sync_empty_state()
+		if changed:
+			var parent_container := get_parent() as Container
+			if is_instance_valid(parent_container):
+				parent_container.queue_sort()
 	else:
 		custom_minimum_size = Vector2.ZERO
 		size_flags_horizontal = Control.SIZE_FILL

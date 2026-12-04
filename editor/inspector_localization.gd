@@ -9,6 +9,8 @@ const TransitionConfiguration = preload("res://addons/projectx_fsm/editor/transi
 const State = preload("res://addons/projectx_fsm/resources/state.gd")
 const AliasPicker = preload("res://addons/projectx_fsm/editor/alias_state_picker.gd")
 const ActionClip = preload("res://addons/projectx_fsm/resources/action_clip.gd")
+const ActionTiming = preload("res://addons/projectx_fsm/editor/action_timing.gd")
+const AnimationCatalog = preload("res://addons/projectx_fsm/editor/animation_catalog.gd")
 const AnimationPicker = preload("res://addons/projectx_fsm/editor/animation_picker.gd")
 const ActionStateContext = preload("res://addons/projectx_fsm/editor/action_state_context.gd")
 const ActionInterval = preload("res://addons/projectx_fsm/resources/action_interval.gd")
@@ -49,6 +51,7 @@ const SCHEMAS = {
 		"autostart": ["运行时自动启动", "编辑态不会执行FSM或蓝图。"],
 		"automatic_physics": ["自动物理更新", "每物理帧推进此实例一次。"],
 		"automatic_frame": ["自动帧更新", "每渲染帧发送蓝图帧入口。"],
+		"playback_speed_scale": ["全局播放倍率", "实体级动作播放倍率，与动作默认倍率和受管 AnimationPlayer.speed_scale 叠乘；0 为顿帧暂停，跨状态切换保持。"],
 	}},
 	"resources/entity_profile.gd": {"title": "对象配置", "fields": {
 		"display_name": ["对象名称", "此对象配置的显示名称。"],
@@ -128,9 +131,9 @@ const SCHEMAS = {
 	"resources/action_clip.gd": {"title": "动作时间轴配置", "fields": {
 		"id": ["动作标识", "动作的唯一标识，用于执行记录与帧事件信息。"],
 		"display_name": ["动作名称", "创建动作时默认沿用所属 State 名称；动作资源可复用，名称与 State 名称分别保存。"],
-		"frames_per_second": ["编辑帧率", "时间轴每秒包含的帧数；独立于渲染 FPS 和 FBX 烘焙采样 FPS。只改帧率而不改总帧数会改变时长，建议用动作页的按动画时长同步功能。"],
-		"total_frames": ["动作总帧数", "整段动画映射到此帧数；动作秒数为总帧数除以编辑帧率。若要原速，使用动作页的按动画时长同步。帧事件可以位于起点零帧和结束边界。"],
-		"speed": ["默认播放倍率", "乘在动作时钟上的倍率；当动作时长等于动画时长时，一为动画原速。零为暂停，不支持负数或倒播。"],
+		"frames_per_second": ["编辑帧率", "时间轴每秒包含的逻辑帧数（默认读取项目设置 projectx_fsm/timing/default_frames_per_second）；独立于渲染 FPS 和 FBX 烘焙采样 FPS。"],
+		"total_frames": ["动作总帧数", "整段动画映射到此帧数；修改总帧数时自动按比例同步缩放已有区间与帧事件（若缩小导致同轨区间重叠则拦截还原）。调速请使用播放倍率。"],
+		"speed": ["默认播放倍率", "乘在动作时钟上的倍率（同步缩放动画、区间与帧事件），并与实体 playback_speed_scale 及 AnimationPlayer.speed_scale 叠乘。0 为暂停，不支持负数或倒播。"],
 		"looping": ["循环播放", "到达结束边界后重新开始。循环动作不发送自然完成事件。"],
 		"animation_name": ["绑定动画", "表现配置中动画库的完整名称，格式为 动画库名/动画名。"],
 		"root_motion_track_text": ["Root Motion 骨轨迹", "默认留空时自动提取骨架无父骨 Root 骨的根位移并直接驱动角色移动；如需指定其他无父骨根骨（如 Model/Armature/Skeleton3D:Root）可在此覆盖。动画姿态会去除该根骨运动避免与物理重复位移；如需在局部帧段关闭，请在时间轴状态轨道添加「忽略 Root Motion」。"],
@@ -205,6 +208,22 @@ const SCHEMAS = {
 		"automatic_physics": ["自动物理更新", "开启后在物理更新中自动推进。使用脚本手动调用 advance 时应关闭，避免重复推进。"],
 		"history_capacity": ["历史记录上限", "最多保留的转换历史条数，默认二百五十六条。"],
 		"animation_adapter": ["动画适配器", "负责将动作时间轴的位置采样为骨架动画姿态的节点。"],
+		"playback_speed_scale": ["全局播放倍率", "实体级动作播放倍率，与动作默认倍率和受管 AnimationPlayer.speed_scale 叠乘；0 为顿帧暂停，跨状态切换保持。"],
+	}},
+	"runtime/entity_controller.gd": {"title": "实体控制器", "fields": {
+		"entity_profile": ["对象配置", "绑定的 PXEntityProfile 资源。"],
+		"autostart": ["运行时自动启动", "节点就绪后自动初始化并启动状态机与蓝图。"],
+		"automatic_physics": ["自动物理更新", "每物理帧自动推进状态机与蓝图。"],
+		"automatic_frame": ["自动帧更新", "每渲染帧发送蓝图帧入口。"],
+		"playback_speed_scale": ["全局播放倍率", "实体级动作播放倍率，与动作默认倍率和受管 AnimationPlayer.speed_scale 叠乘；0 为顿帧暂停，跨状态切换保持。"],
+		"capability_paths": ["能力组件", "能力名称到场景节点的映射路径。"],
+	}},
+	"runtime/character_body.gd": {"title": "物理角色", "fields": {
+		"entity": ["实体预制体", "驱动该角色的 PXEntityPrefab 子节点。"],
+		"motor": ["移动组件", "执行时间轴移动策略的 PXCharacterMotor 子节点。"],
+		"autostart": ["运行时自动启动", "节点就绪后自动启动角色状态机。"],
+		"automatic_physics": ["自动物理更新", "每物理帧自动步进角色与状态机。"],
+		"playback_speed_scale": ["全局播放倍率", "实体级动作播放倍率，与动作默认倍率和受管 AnimationPlayer.speed_scale 叠乘；0 为顿帧暂停，跨状态切换保持。"],
 	}},
 }
 
@@ -578,17 +597,27 @@ func _add_animation_picker(object: Resource, control_name: String) -> void:
 
 func _bind_animation(value: StringName, object: Resource, picker: Control, apply_edit: Callable) -> void:
 	if not apply_edit.is_valid() or not picker.can_select(value): return
+	var profile: Resource = entity_profile_provider.call() if entity_profile_provider.is_valid() else null
+	var anim_len := AnimationCatalog.animation_length(profile, value) if not value.is_empty() else 0.0
 	var action: ActionClip = object.action if object is State else object as ActionClip
 	if action != null:
 		if action.animation_name != value:
-			apply_edit.call(action, {"animation_name": value}, "绑定状态动画" if object is State else "绑定动作动画")
+			var changes := {"animation_name": value}
+			if action.animation_name.is_empty() and action.events.is_empty() and action.intervals.is_empty() and anim_len > 0.0:
+				var fps := float(action.frames_per_second) if is_finite(action.frames_per_second) and action.frames_per_second > 0.0 else ActionClip.default_frames_per_second()
+				changes["frames_per_second"] = fps
+				changes["total_frames"] = ActionTiming.recommended_frames(anim_len, fps)
+			apply_edit.call(action, changes, "绑定状态动画" if object is State else "绑定动作动画")
 		return
 	if not object is State or object.kind != State.Kind.STATE or value.is_empty(): return
 	# Creating and binding the clip is one document edit, so one undo restores
 	# the State's null action. Existing timelines are never replaced.
+	var default_fps := ActionClip.default_frames_per_second()
 	action = ActionClip.new()
 	action.id = object.id
 	action.display_name = object.display_name
+	action.frames_per_second = default_fps
+	action.total_frames = ActionTiming.recommended_frames(anim_len, default_fps) if anim_len > 0.0 else maxi(1, roundi(default_fps))
 	action.animation_name = value
 	apply_edit.call(object, {"action": action}, "绑定状态动画")
 

@@ -8,6 +8,8 @@ const Track = preload("res://addons/projectx_fsm/resources/action_track.gd")
 const BlueprintInterval = preload("res://addons/projectx_blueprint/interval_behavior.gd")
 const TagBehavior = preload("res://addons/projectx_fsm/resources/behaviors/action_tag.gd")
 const SystemState = preload("res://addons/projectx_fsm/resources/behaviors/system_state.gd")
+const DEFAULT_FPS_SETTING := "projectx_fsm/timing/default_frames_per_second"
+const FALLBACK_DEFAULT_FPS := 30.0
 @export var id: StringName
 @export var display_name: String
 @export var frames_per_second: float = 30.0
@@ -49,6 +51,14 @@ func materialized_tracks() -> Array[Track]:
 	for index in range(result.size()):
 		if result[index] == null: result[index] = Track.new()
 	return result
+
+
+static func default_frames_per_second() -> float:
+	if ProjectSettings.has_setting(DEFAULT_FPS_SETTING):
+		var configured := float(ProjectSettings.get_setting(DEFAULT_FPS_SETTING))
+		if is_finite(configured) and configured > 0.0:
+			return configured
+	return FALLBACK_DEFAULT_FPS
 
 
 func duration_seconds() -> float:
