@@ -4,6 +4,7 @@ extends EditorPlugin
 const DocumentWorkspace = preload("res://addons/projectx_fsm/editor/document_workspace.gd")
 const Definition = preload("res://addons/projectx_fsm/resources/fsm_definition.gd")
 const Profile = preload("res://addons/projectx_fsm/resources/entity_profile.gd")
+const BlendConfig = preload("res://addons/projectx_fsm/resources/animation_blend_config.gd")
 const Interval = preload("res://addons/projectx_fsm/resources/action_interval.gd")
 const BlueprintBehavior = preload("res://addons/projectx_blueprint/interval_behavior.gd")
 const BlueprintGraph = preload("res://addons/projectx_blueprint/graph_definition.gd")
@@ -24,6 +25,8 @@ var prefab_context_menu: EditorContextMenuPlugin
 var prefab_generation_dialog: ConfirmationDialog
 var input_map_window: Window:
 	get: return workspace.get_input_map_window() if is_instance_valid(workspace) else null
+var animation_blend_window: Window:
+	get: return workspace.get_animation_blend_window() if is_instance_valid(workspace) else null
 var _input_map_exporter: EditorExportPlugin
 var _pending_generated_prefab_path: String = ""
 var _pending_generated_entity_path: NodePath = NodePath(".")
@@ -57,7 +60,9 @@ func _enter_tree() -> void:
 	add_tool_menu_item("FSM / 蓝图编辑器", workspace.show_workspace)
 	add_tool_menu_item("实体运行监控", func() -> void: open_entity_monitor())
 	add_tool_menu_item("按键映射表", open_input_map_editor)
+	add_tool_menu_item("动画融合配置", _open_animation_blend_editor)
 	Engine.set_meta(&"projectx_input_map_open_editor", Callable(self, "open_input_map_editor"))
+	Engine.set_meta(&"projectx_animation_blend_open_editor", Callable(self, "_open_animation_blend_editor_with_context"))
 	_input_map_exporter = InputMapExport.new()
 	add_export_plugin(_input_map_exporter)
 	scene_saved.connect(_on_native_scene_saved)
@@ -96,6 +101,19 @@ func open_input_map_editor() -> void:
 	workspace.open_input_map_editor()
 
 
+func _open_animation_blend_editor() -> void:
+	open_animation_blend_editor({})
+
+
+func _open_animation_blend_editor_with_context(context: Dictionary = {}) -> void:
+	open_animation_blend_editor(context)
+
+
+func open_animation_blend_editor(context: Dictionary = {}) -> void:
+	_ensure_workspace()
+	workspace.open_animation_blend_editor(context)
+
+
 func _notify_input_map_changed() -> void:
 	for editor in get_tree().get_nodes_in_group("projectx_fsm_editor"):
 		if editor.has_method("refresh_input_map"):
@@ -106,8 +124,11 @@ func _exit_tree() -> void:
 	remove_tool_menu_item("FSM / 蓝图编辑器")
 	remove_tool_menu_item("实体运行监控")
 	remove_tool_menu_item("按键映射表")
+	remove_tool_menu_item("动画融合配置")
 	if Engine.has_meta(&"projectx_input_map_open_editor"):
 		Engine.remove_meta(&"projectx_input_map_open_editor")
+	if Engine.has_meta(&"projectx_animation_blend_open_editor"):
+		Engine.remove_meta(&"projectx_animation_blend_open_editor")
 	if _input_map_exporter != null:
 		remove_export_plugin(_input_map_exporter)
 		_input_map_exporter = null
@@ -256,12 +277,18 @@ func _track_interval_parameter_edit(undo_redo: EditorUndoRedoManager, object: Ob
 
 func _handles(object: Object) -> bool:
 	if is_instance_valid(workspace) and workspace.is_internal_inspection(): return false
-	return object is Definition or object is Profile or (object is Node and object.has_method("get_entity_profile") and object.has_method("apply_entity_profile"))
+	return object is Definition or object is Profile or object is BlendConfig or (object is Node and object.has_method("get_entity_profile") and object.has_method("apply_entity_profile"))
 
 
 func _edit(object: Object) -> void:
 	_ensure_workspace()
 	if workspace.is_internal_inspection(): return
+	if object is BlendConfig:
+		var ctx := {}
+		if not object.resource_path.is_empty():
+			ctx["config_path"] = object.resource_path
+		workspace.open_animation_blend_editor(ctx)
+		return
 	if object is Node and object.has_method("get_entity_profile"):
 		# Selecting a scene object keeps the 3D editor visible; its Inspector
 		# provides the explicit command that opens the document workspace.

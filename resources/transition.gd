@@ -8,7 +8,6 @@ const TransitionCondition = preload("res://addons/projectx_fsm/resources/conditi
 const SystemState = preload("res://addons/projectx_fsm/resources/behaviors/system_state.gd")
 enum Trigger { CONTINUOUS, EVENT, ACTION_COMPLETED }
 enum Interrupt { ANYTIME, AFTER_COMPLETION, REQUIRE_TAG, REQUIRE_STATE }
-enum BlendCurve { LINEAR, SMOOTH }
 @export var id: StringName
 ## Empty source means AnyState.
 @export var source: StringName
@@ -22,8 +21,6 @@ enum BlendCurve { LINEAR, SMOOTH }
 @export var required_state: SystemState.State = SystemState.State.WINDUP
 @export var force_interrupt: bool = false
 @export var allow_self: bool = false
-@export var blend_seconds: float = 0.1
-@export var blend_curve: BlendCurve = BlendCurve.SMOOTH
 ## Null keeps the original trigger, predicate and interrupt fields active.
 @export var rules: Rules
 

@@ -21,6 +21,7 @@ var _key := ""
 var _selected := -1
 var _x_parameter: OptionButton
 var _y_parameter: OptionButton
+var _blend_key_edit: LineEdit
 var _point_choice: OptionButton
 var _animation_choice: OptionButton
 var _point_x: SpinBox
@@ -119,6 +120,14 @@ func _ready() -> void:
 	axes_box.add_theme_constant_override("separation", 8)
 	axes_card.add_child(axes_box)
 	_section_title(axes_box, "坐标轴与范围")
+	_label(axes_box, "融合标识键")
+	_blend_key_edit = LineEdit.new()
+	_blend_key_edit.name = "BlendSpaceKeyEdit"
+	_blend_key_edit.placeholder_text = "如 RUN（用于动画融合表匹配，留空走通配/默认）"
+	_blend_key_edit.tooltip_text = "混合空间在动画融合配置表中的确定性匹配键（不可含空白字符或 *）。"
+	_blend_key_edit.text_submitted.connect(func(_text: String) -> void: _commit_blend_key())
+	_blend_key_edit.focus_exited.connect(_commit_blend_key)
+	axes_box.add_child(_blend_key_edit)
 	_x_parameter = _parameter(axes_box, "X 黑板参数", "BlendXParameter", true)
 	_y_parameter = _parameter(axes_box, "Y 黑板参数", "BlendYParameter", false)
 	var bounds := GridContainer.new()
@@ -327,6 +336,8 @@ func refresh(force: bool = false) -> void:
 		entry[0].select(index)
 	var values: Array = [space.min_position.x, space.min_position.y, space.max_position.x, space.max_position.y]
 	for index in _bounds.size(): _bounds[index].set_value_no_signal(values[index] if is_finite(values[index]) else 0.0)
+	if is_instance_valid(_blend_key_edit) and (force or not _blend_key_edit.has_focus()):
+		_blend_key_edit.text = String(space.blend_key)
 	_point_choice.clear()
 	for index in space.points.size():
 		var point: Resource = space.points[index]
@@ -401,6 +412,13 @@ func _commit_bounds() -> void:
 	_commit(state.blend_space, {"min_position": Vector2(_bounds[0].value, _bounds[1].value), "max_position": Vector2(_bounds[2].value, _bounds[3].value)}, "修改混合空间坐标范围")
 
 
+func _commit_blend_key() -> void:
+	if state == null or state.blend_space == null or not is_instance_valid(_blend_key_edit): return
+	var next_key := StringName(_blend_key_edit.text.strip_edges())
+	if next_key == state.blend_space.blend_key: return
+	_commit(state.blend_space, {"blend_key": next_key}, "修改混合空间融合键")
+
+
 func _add_point() -> void:
 	if state == null or state.blend_space == null: return
 	var points: Array = state.blend_space.points.duplicate()
@@ -457,6 +475,8 @@ func _on_visibility_changed() -> void:
 
 
 func commit_pending_edits() -> void:
+	if is_instance_valid(_blend_key_edit) and _blend_key_edit.has_focus():
+		_commit_blend_key()
 	var spins: Array[SpinBox] = []
 	spins.append_array(_bounds)
 	for spin in [_point_x, _point_y, _preview_x, _preview_y]:

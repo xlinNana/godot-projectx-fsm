@@ -5,7 +5,6 @@ extends EditorInspectorPlugin
 const ROOT = "res://addons/projectx_fsm/"
 const WorkspaceTheme = preload("res://addons/projectx_fsm/editor/timeline_theme.gd")
 const Transition = preload("res://addons/projectx_fsm/resources/transition.gd")
-const BlendPreview = preload("res://addons/projectx_fsm/editor/transition_preview.gd")
 const TransitionConfiguration = preload("res://addons/projectx_fsm/editor/transition_configuration.gd")
 const State = preload("res://addons/projectx_fsm/resources/state.gd")
 const AliasPicker = preload("res://addons/projectx_fsm/editor/alias_state_picker.gd")
@@ -27,9 +26,8 @@ var entity_profile_provider: Callable
 var context_provider: Callable
 var inspected_object_provider: Callable
 var resource_inspection: Callable
-var transition_viewer_provider: Callable
 const CONTEXT_FIELDS = ["document_provider", "document_edit", "entity_profile_provider", "document_scope",
-	"inspected_object_provider", "resource_inspection", "transition_viewer_provider", "scoped_document_editing"]
+	"inspected_object_provider", "resource_inspection", "scoped_document_editing"]
 ## Multi-document workspaces opt in so native controls use the owning file's
 ## history instead of Godot's shared Inspector undo history.
 var scoped_document_editing: bool = false
@@ -40,6 +38,7 @@ const SCHEMAS = {
 		"model_scene": ["T-pose 模型", "预制体使用的模型场景，编辑态只显示预览。"],
 		"animation_libraries": ["动画库", "挂载的动画库，键是动画名称前缀。"],
 		"animation_sources": ["动画源场景", "从导入场景提取动画库；动画需兼容模型骨架。"],
+		"animation_blend_config": ["动画融合配置表", "角色专属动画融合配置资源（.tres）；留空时自动使用项目全局默认融合表。"],
 		"visual_offset": ["模型偏移", "模型相对预制体原点的位置修正。"],
 		"visual_rotation_y": ["模型朝向", "绕Y轴的朝向修正，单位为弧度。"],
 		"visual_scale": ["模型缩放", "模型的局部缩放比例。"],
@@ -67,11 +66,12 @@ const SCHEMAS = {
 		"visual_scale": ["模型缩放", "模型的局部缩放比例。"],
 		"animation_libraries": ["动画库", "键决定动画名称的库前缀，轨道路径须兼容模型骨架。"],
 		"animation_sources": ["动画源场景", "从导入场景的 AnimationPlayer 提取动画库，须保证骨架与轨道兼容。"],
+		"animation_blend_config": ["动画融合配置表", "此表现配置绑定的动画对动画融合规则表（.tres）；留空时穿透使用项目全局默认融合表。"],
 	}},
 	"resources/fsm_definition.gd": {"title": "状态机配置", "fields": {
 		"initial_state": ["初始状态", "状态机启动时进入的状态。可通过画布右键「设为入口」调整。"],
 		"states": ["状态列表", "此状态机包含的状态。"],
-		"transitions": ["转换列表", "状态之间的跳转规则，每条转换独立配置条件和动画融合。"],
+		"transitions": ["转换列表", "状态之间的跳转规则，每条转换独立配置条件。"],
 	}},
 	"resources/state.gd": {"title": "状态配置", "fields": {
 		"blend_space": ["二维混合空间", "双击混合状态配置采样动画、坐标和黑板绑定。"],
@@ -95,8 +95,6 @@ const SCHEMAS = {
 		"required_state": ["所需系统状态", "打断规则为指定系统状态期间时，只有状态轨道中的此状态生效才允许跳转；可用前摇、释放、后摇1、后摇2规定动画切换窗口。", "前摇:0,释放:1,后摇1:2,后摇2:3,禁止移动输入:4,禁止旋转输入:5,忽略 Root Motion:6,忽略重力:7,预输入:8"],
 		"force_interrupt": ["强制打断", "绕过打断规则，但仍须满足触发方式和跳转条件。"],
 		"allow_self": ["允许重入自身", "允许目标状态与当前状态相同，跳转时会退出并重新进入该状态。"],
-		"blend_seconds": ["融合时长（秒）", "过渡到目标动画所用的动作时间；暂停与变速会同步影响融合进度。"],
-		"blend_curve": ["融合曲线", "线性匀速改变融合权重；平滑曲线在开始和结束时减缓变化。", "线性:0,平滑:1"],
 		"rules": ["条件条目", "配置后使用这些条目判断跳转。留空时沿用旧版触发和打断配置。"],
 	}},
 	"resources/transition_rules.gd": {"title": "跳转条件", "fields": {
@@ -118,6 +116,7 @@ const SCHEMAS = {
 		"playback_duration": ["目标时长参数", "百分比模式下填写 0~1 的比例（如 0.3 表示 30%）；实际时间模式下填写已播放秒数（须 >= 0）。"],
 	}},
 	"resources/blend_space_2d.gd": {"title": "二维动画混合空间", "fields": {
+		"blend_key": ["混合空间融合键", "用于在动画融合配置表中匹配此混合空间的确定性标识键（如 RUN）；留空时走通配或默认规则。"],
 		"x_parameter": ["X 黑板参数", "选择数值类型的黑板参数。"],
 		"y_parameter": ["Y 黑板参数", "选择数值类型的黑板参数。"],
 		"min_position": ["坐标最小值", "空间 X、Y 轴下界。"],
@@ -516,7 +515,6 @@ func _parse_begin_scoped(object: Object) -> void:
 		configuration.edge = object
 		configuration.definition = document_provider.call()
 		configuration.entity_profile_provider = entity_profile_provider
-		configuration.viewer_provider = transition_viewer_provider
 		configuration.apply_edit = document_edit
 		configuration.inspect_condition = resource_inspection
 		add_custom_control(configuration)
@@ -567,13 +565,6 @@ func _parse_begin_scoped(object: Object) -> void:
 		picker.edit_requested.connect(func(resource: Resource, changes: Dictionary, edit_title: String) -> void:
 			if apply_edit.is_valid(): apply_edit.call(resource, changes, edit_title))
 		add_custom_control(picker)
-	if object is Transition:
-		var preview := BlendPreview.new()
-		preview.edge = object
-		preview.definition_provider = document_provider
-		preview.entity_profile_provider = entity_profile_provider
-		preview.viewer_provider = transition_viewer_provider
-		add_custom_control(preview)
 
 
 func _add_animation_picker(object: Resource, control_name: String) -> void:

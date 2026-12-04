@@ -254,8 +254,6 @@ func inspect_resource(owner: Control, resource: Resource, context: Resource = nu
 	var changed_resource: bool = _resource != resource
 	if changed_owner or changed_resource:
 		commit_pending_edits()
-	if changed_owner and is_instance_valid(owner_editor) and owner_editor.has_method("park_transition_viewer"):
-		owner_editor.park_transition_viewer()
 	if changed_owner:
 		_history.clear()
 		_history_index = -1
@@ -275,8 +273,6 @@ func inspect_resource(owner: Control, resource: Resource, context: Resource = nu
 	# Shared FSM resources can be identical while the prefab animation context
 	# differs. Rebuild native controls on an owner/context switch in that case.
 	if is_instance_valid(inspector) and (changed_context or inspector.get_edited_object() != resource):
-		if is_instance_valid(owner_editor) and owner_editor.has_method("park_transition_viewer"):
-			owner_editor.park_transition_viewer()
 		is_building_inspector = true
 		if changed_context: inspector.edit(null)
 		inspector.edit(resource)
@@ -363,8 +359,6 @@ func clear_owner(owner: Control) -> void:
 
 func _clear_target() -> void:
 	commit_pending_edits()
-	if is_instance_valid(owner_editor) and owner_editor.has_method("park_transition_viewer"):
-		owner_editor.park_transition_viewer()
 	_resource = null
 	inspection_context = null
 	_owns_cache.clear()
@@ -500,7 +494,7 @@ func _read(object: Object, property_name: StringName) -> Variant:
 
 func prepare_for_reparent() -> void:
 	# Transient reparenting between DockHostWindows must preserve edited target,
-	# history, owner binding, and embedded TransitionViewer state.
+	# history, and owner binding.
 	_release_embedded_preview_controls(self)
 
 
@@ -822,9 +816,6 @@ func dispose() -> void:
 	if _disposed:
 		return
 	_disposed = true
-	if is_instance_valid(owner_editor) and not owner_editor.is_queued_for_deletion() \
-			and owner_editor.is_inside_tree() and owner_editor.has_method("park_transition_viewer"):
-		owner_editor.park_transition_viewer()
 	if is_instance_valid(inspector) and not inspector.is_queued_for_deletion():
 		inspector.edit(null)
 	_owns_cache.clear()

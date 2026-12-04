@@ -1201,11 +1201,18 @@ func _on_window_input(event: InputEvent) -> void:
 
 	if not event is InputEventKey or not event.pressed or event.echo or event.alt_pressed:
 		return
-	if not (event.ctrl_pressed or event.meta_pressed):
-		return
 
 	var key_event := event as InputEventKey
 	var code := key_event.keycode
+	if not (event.ctrl_pressed or event.meta_pressed):
+		if code == KEY_DELETE:
+			var delete_tab_id := get_focused_tab_id()
+			if shortcut_dispatcher.is_valid():
+				var delete_handled: Variant = shortcut_dispatcher.call(window_id, delete_tab_id, key_event)
+				if delete_handled is bool and delete_handled:
+					set_input_as_handled()
+		return
+
 	if not (code in [KEY_S, KEY_Z, KEY_Y, KEY_W, KEY_TAB, KEY_K, KEY_F]):
 		return
 	if code == KEY_K and not key_event.shift_pressed:

@@ -261,7 +261,7 @@ func set_clip(value: Resource, space: Resource = null, parameters: Dictionary = 
 		_set_status("; ".join(errors), true)
 		clip = null
 		return
-	if not rig.adapter.begin_action(clip, 0.0, 1, blend_space, preview_parameters):
+	if not rig.adapter.begin_action(clip, blend_space, preview_parameters, {}, false):
 		_set_status(rig.adapter.last_error, true)
 		clip = null
 		return

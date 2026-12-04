@@ -1,7 +1,7 @@
 @tool
 extends VBoxContainer
 ## Drawer transition view combining inline transition settings, condition rule
-## editing, validation feedback, and compact animation fusion preview.
+## editing, validation feedback, and read-only animation blend summary.
 
 const Edge = preload("res://addons/projectx_fsm/resources/transition.gd")
 const Rules = preload("res://addons/projectx_fsm/resources/transition_rules.gd")
@@ -38,7 +38,6 @@ const VALIDATION_MESSAGES := {
 var edge: Edge
 var definition: Resource
 var entity_profile_provider: Callable
-var viewer_provider: Callable
 var apply_edit: Callable
 var inspect_condition: Callable
 
@@ -116,8 +115,6 @@ func _ready() -> void:
 	_preview.edge = edge
 	_preview.definition = definition
 	_preview.entity_profile_provider = entity_profile_provider
-	_preview.viewer_provider = viewer_provider
-	_preview.apply_edit = apply_edit
 	add_child(_preview)
 
 	_reconnect_definition()
@@ -242,6 +239,10 @@ func _refresh(force: bool = false) -> void:
 		_condition_editor.edge = edge
 		_condition_editor.definition = definition
 		_condition_editor.refresh(force)
+	if is_instance_valid(_preview):
+		_preview.edge = edge
+		_preview.definition = definition
+		_preview.refresh_configuration(force)
 	_sync_validation()
 
 

@@ -6,6 +6,7 @@ extends Node3D
 
 const Profile = preload("res://addons/projectx_fsm/resources/entity_profile.gd")
 const VisualProfile = preload("res://addons/projectx_fsm/resources/visual_profile.gd")
+const BlendConfig = preload("res://addons/projectx_fsm/resources/animation_blend_config.gd")
 const Definition = preload("res://addons/projectx_fsm/resources/fsm_definition.gd")
 const Graph = preload("res://addons/projectx_blueprint/graph_definition.gd")
 const Schema = preload("res://addons/projectx_blueprint/blackboard_schema.gd")
@@ -14,7 +15,7 @@ const Rig = preload("res://addons/projectx_fsm/animation/profile_character_rig.g
 const Registry = preload("res://addons/projectx_blueprint/registry.gd")
 const Types = preload("res://addons/projectx_blueprint/types.gd")
 const AUTHORING_FIELDS: Array[StringName] = [&"display_name", &"model_scene", &"animation_libraries", &"animation_sources",
-	&"visual_offset", &"visual_rotation_y", &"visual_scale", &"fsm_definition", &"object_blueprint", &"blackboard_schema"]
+	&"animation_blend_config", &"visual_offset", &"visual_rotation_y", &"visual_scale", &"fsm_definition", &"object_blueprint", &"blackboard_schema"]
 
 signal context_created(entity_context: RefCounted)
 signal execution_failed(message: String)
@@ -24,6 +25,7 @@ signal execution_failed(message: String)
 		entity_profile = value
 		if not _runtime_initialized: _visual_built = false
 		_watch_resources()
+		_sync_blend_config()
 		_queue_preview_refresh()
 
 @export_group("对象")
@@ -48,6 +50,13 @@ signal execution_failed(message: String)
 	get: return entity_profile.visual_profile.animation_sources if _has_visual() else []
 	set(value):
 		_ensure_visual().animation_sources = value
+		_authoring_changed()
+@export var animation_blend_config: BlendConfig:
+	get: return entity_profile.visual_profile.animation_blend_config if _has_visual() else null
+	set(value):
+		_ensure_visual().animation_blend_config = value
+		_watch_resources()
+		_sync_blend_config()
 		_authoring_changed()
 @export var visual_offset: Vector3:
 	get: return entity_profile.visual_profile.visual_offset if _has_visual() else Vector3.ZERO
@@ -194,6 +203,7 @@ func _watch_resources() -> void:
 	_watch(entity_profile)
 	if not _has_visual(): return
 	_watch(entity_profile.visual_profile)
+	_watch(entity_profile.visual_profile.animation_blend_config)
 	for library in entity_profile.visual_profile.animation_libraries.values(): _watch(library)
 	for source in entity_profile.visual_profile.animation_sources: _watch(source)
 
@@ -206,7 +216,14 @@ func _watch(resource: Resource) -> void:
 
 func _on_authoring_resource_changed() -> void:
 	_watch_resources()
+	_sync_blend_config()
 	_queue_preview_refresh()
+
+
+func _sync_blend_config() -> void:
+	if is_instance_valid(animation_adapter) and animation_adapter.has_method("set_blend_config"):
+		var config: BlendConfig = entity_profile.visual_profile.animation_blend_config if _has_visual() else null
+		animation_adapter.set_blend_config(config)
 
 
 func _queue_preview_refresh() -> void:
@@ -262,9 +279,11 @@ func _clear_visual() -> void:
 	_rig = null
 
 
-func register_action(id: StringName, inputs: Dictionary, handler: Callable) -> bool:
-	if _runtime_initialized or not _action_validator.register_action(id, inputs, handler): return false
-	_actions[id] = {"inputs": inputs.duplicate(true), "handler": handler}
+func register_action(id: StringName, inputs: Dictionary, handler: Callable, optional_defaults: Dictionary = {}) -> bool:
+	if _runtime_initialized: return false
+	var ok := _action_validator.register_action(id, inputs, handler, optional_defaults) if not optional_defaults.is_empty() else _action_validator.register_action(id, inputs, handler)
+	if not ok: return false
+	_actions[id] = {"inputs": inputs.duplicate(true), "handler": handler, "defaults": optional_defaults.duplicate(true)}
 	return true
 
 
@@ -294,6 +313,7 @@ func initialize() -> bool:
 func _initialize_runtime() -> bool:
 	_ensure_profile()
 	if not _visual_built and not _build_visual(): return false
+	_sync_blend_config()
 	if animation_adapter == null and _has_animation_bindings():
 		return _fail("FSM 包含动画绑定，但预制体未提供骨架动画适配器")
 	var capabilities := _capabilities.duplicate()
@@ -314,7 +334,7 @@ func _initialize_runtime() -> bool:
 	controller.automatic_frame = automatic_frame
 	controller.execution_failed.connect(_on_execution_failed)
 	controller.context_created.connect(func(created: RefCounted) -> void: context_created.emit(created))
-	for id in _actions: controller.register_action(id, _actions[id].inputs, _actions[id].handler)
+	for id in _actions: controller.register_action(id, _actions[id].inputs, _actions[id].handler, _actions[id].get("defaults", {}))
 	for key in _feedback_types: controller.register_feedback(key, _feedback_types[key])
 	add_child(controller, false, Node.INTERNAL_MODE_BACK)
 	if not controller.initialize(capabilities, animation_adapter):

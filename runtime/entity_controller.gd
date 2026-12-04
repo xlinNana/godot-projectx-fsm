@@ -42,8 +42,9 @@ func _ready() -> void:
 	elif fsm != null and fsm.running: preload("res://addons/projectx_blueprint/debug/runtime_monitor.gd").attach(self)
 
 
-func register_action(id: StringName, inputs: Dictionary, handler: Callable) -> bool:
-	return not _initialized and _registry.register_action(id, inputs, handler)
+func register_action(id: StringName, inputs: Dictionary, handler: Callable, optional_defaults: Dictionary = {}) -> bool:
+	if _initialized: return false
+	return _registry.register_action(id, inputs, handler, optional_defaults) if not optional_defaults.is_empty() else _registry.register_action(id, inputs, handler)
 
 
 func register_feedback(key: StringName, value_type: int) -> bool:
@@ -86,6 +87,11 @@ func initialize(capabilities: Dictionary = {}, animation_adapter: Node = null) -
 	if entity_profile.object_blueprint != null: _profile.object_blueprint = entity_profile.object_blueprint.duplicate(true)
 	if entity_profile.blackboard_schema != null: _profile.blackboard_schema = entity_profile.blackboard_schema.duplicate(true)
 	_capabilities = bound
+	if animation_adapter != null:
+		var typed_adapter := animation_adapter as AnimationAdapter
+		if typed_adapter.blend_config == null and entity_profile.visual_profile != null and entity_profile.visual_profile.animation_blend_config != null:
+			typed_adapter.set_blend_config(entity_profile.visual_profile.animation_blend_config)
+		_register_builtin_animation_actions(typed_adapter)
 	fsm = Runner.new()
 	fsm.name = "FSM"
 	fsm.automatic_physics = false
@@ -106,6 +112,28 @@ func initialize(capabilities: Dictionary = {}, animation_adapter: Node = null) -
 			return _fail(message)
 	_initialized = true
 	return true
+
+
+func _register_builtin_animation_actions(adapter: AnimationAdapter) -> void:
+	if adapter == null or _registry.has_action(&"play_animation"):
+		return
+	var inputs: Dictionary = Registry.play_animation_input_schema()
+	var optional_defaults: Dictionary = Registry.play_animation_default_inputs()
+	var handler := func(args: Dictionary, _identity: Dictionary) -> bool:
+		if not is_instance_valid(adapter):
+			return false
+		var anim_name := StringName(str(args.get("animation_name", "")))
+		var looping := bool(args.get("looping", false))
+		var speed := float(args.get("speed", 1.0))
+		var blend_override := {}
+		var blend_seconds := float(args.get("blend_seconds", -1.0))
+		if is_finite(blend_seconds) and blend_seconds >= 0.0:
+			blend_override["blend_seconds"] = blend_seconds
+		var blend_curve := int(args.get("blend_curve", -1))
+		if blend_curve >= 0:
+			blend_override["blend_curve"] = blend_curve
+		return adapter.play_animation(anim_name, looping, speed, blend_override)
+	_registry.register_action(&"play_animation", inputs, handler, optional_defaults)
 
 
 func validate_feedback() -> String:

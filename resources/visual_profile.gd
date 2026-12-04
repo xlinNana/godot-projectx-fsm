@@ -3,12 +3,15 @@ class_name PXVisualProfile
 extends Resource
 ## Reusable presentation assets. Contains no entity behavior or live nodes.
 
+const BlendConfig = preload("res://addons/projectx_fsm/resources/animation_blend_config.gd")
+
 @export var visual_scene: PackedScene
 @export var visual_offset: Vector3 = Vector3.ZERO
 @export var visual_rotation_y: float = PI
 @export var visual_scale: Vector3 = Vector3.ONE
 @export var animation_libraries: Dictionary[StringName, AnimationLibrary] = {}
 @export var animation_sources: Array[PackedScene] = []
+@export var animation_blend_config: BlendConfig
 ## Extraction errors are read by the rig; never save runtime/editor diagnostics.
 var last_error: String = ""
 static var _source_library_cache: Dictionary = {}

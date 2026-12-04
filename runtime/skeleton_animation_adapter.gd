@@ -6,14 +6,24 @@ extends Node
 
 const Clip = preload("res://addons/projectx_fsm/resources/action_clip.gd")
 const BlendSpace = preload("res://addons/projectx_fsm/resources/blend_space_2d.gd")
+const BlendRule = preload("res://addons/projectx_fsm/resources/animation_blend_rule.gd")
+const BlendConfig = preload("res://addons/projectx_fsm/resources/animation_blend_config.gd")
+const BlendResolver = preload("res://addons/projectx_fsm/resources/animation_blend_resolver.gd")
+
+signal direct_animation_finished(animation_name: StringName)
+
 var animation_player: AnimationPlayer
 var skeleton: Skeleton3D
 var tree: AnimationTree
+var blend_config: BlendConfig
+var current_blend_key: StringName = &""
+var last_resolved_blend: Dictionary = {}
 var blend_weight: float = 1.0
 var blend_duration: float = 0.0
 var last_error: String = ""
 var _target: Clip
-var _curve: int = 1
+var _curve: int = BlendRule.BlendCurve.SMOOTH
+var _custom_curve: Curve = null
 var _library: AnimationLibrary
 var _library_name: StringName
 var _source_node: AnimationNodeAnimation
@@ -21,6 +31,15 @@ var _target_node: AnimationNodeAnimation
 var _previous_active: bool
 var _blend_space: BlendSpace
 var _effective_root_motion_track: NodePath = NodePath()
+var _direct_active: bool = false
+var _direct_holding: bool = false
+var _direct_animation: StringName = &""
+var _direct_looping: bool = false
+var _direct_speed: float = 1.0
+var _direct_elapsed: float = 0.0
+var _direct_frame: float = 0.0
+var _direct_duration: float = 0.0
+var _direct_clip: Clip = null
 
 
 func _enter_tree() -> void:
@@ -133,7 +152,38 @@ func _validate_animation(animation_name: StringName) -> PackedStringArray:
 	return errors
 
 
-func begin_action(clip: Clip, seconds: float = 0.0, curve: int = 1, blend_space: BlendSpace = null, parameters: Dictionary = {}) -> bool:
+func set_blend_config(config: BlendConfig) -> void:
+	blend_config = config
+
+
+func get_blend_config() -> BlendConfig:
+	return blend_config
+
+
+func resolve_blend(to_key: StringName, blend_override: Dictionary = {}, use_blend: bool = true) -> Dictionary:
+	if not use_blend:
+		return {
+			"blend_seconds": 0.0,
+			"blend_curve": BlendRule.BlendCurve.SMOOTH,
+			"custom_curve": null,
+			"source": &"none",
+			"matched_from": &"",
+			"matched_to": &"",
+			"source_label": "无融合",
+		}
+	return BlendResolver.resolve(current_blend_key, to_key, blend_config, blend_override)
+
+
+func begin_action(
+	clip: Clip,
+	blend_space: BlendSpace = null,
+	parameters: Dictionary = {},
+	blend_override: Dictionary = {},
+	use_blend: bool = true
+) -> bool:
+	if clip == null:
+		last_error = "Action clip is required"
+		return false
 	var errors := validate_clip(clip, blend_space)
 	errors.append_array(clip.validate_timing())
 	if not errors.is_empty():
@@ -142,12 +192,21 @@ func begin_action(clip: Clip, seconds: float = 0.0, curve: int = 1, blend_space:
 	if blend_space != null and blend_space.read_position(parameters) == null:
 		last_error = blend_space.last_error
 		return false
+	_clear_direct_state()
 	if blend_space == null and clip.animation_name.is_empty():
 		hold()
 		last_error = ""
 		blend_weight = 1.0
 		blend_duration = 0.0
+		_curve = BlendRule.BlendCurve.SMOOTH
+		_custom_curve = null
+		last_resolved_blend = resolve_blend(&"", {}, false)
 		return true
+	var to_key := BlendResolver.key_for_action(clip, blend_space)
+	var resolved := resolve_blend(to_key, blend_override, use_blend)
+	var resolved_seconds := float(resolved.get("blend_seconds", 0.0))
+	var resolved_curve := int(resolved.get("blend_curve", BlendRule.BlendCurve.SMOOTH))
+	var resolved_custom: Curve = resolved.get("custom_curve", null) as Curve
 	# Capture before replacing the source, so an interrupted fade cannot snap.
 	var pose := _capture_pose()
 	tree.active = false
@@ -172,10 +231,109 @@ func begin_action(clip: Clip, seconds: float = 0.0, curve: int = 1, blend_space:
 	else:
 		graph.add_node(&"blend_space", _build_blend_space(blend_space))
 		graph.connect_node(&"seek", 0, &"blend_space")
-	blend_duration = clampf(seconds, 0.0, clip.duration_seconds())
-	_curve = curve
+	blend_duration = clampf(resolved_seconds, 0.0, clip.duration_seconds())
+	_curve = resolved_curve
+	_custom_curve = resolved_custom
+	last_resolved_blend = resolved.duplicate()
+	current_blend_key = to_key
 	tree.active = true
 	return sample(0.0, 0.0, parameters)
+
+
+func play_animation(
+	animation_name: StringName,
+	looping: bool = false,
+	speed: float = 1.0,
+	blend_override: Dictionary = {}
+) -> bool:
+	if tree == null or animation_player == null:
+		last_error = "Animation adapter is not configured"
+		return false
+	if animation_name.is_empty() or not animation_player.has_animation(animation_name):
+		last_error = "Missing animation: %s" % animation_name
+		return false
+	if not is_finite(speed) or speed <= 0.0:
+		last_error = "Animation speed must be finite and positive"
+		return false
+	var errors := _validate_animation(animation_name)
+	if not errors.is_empty():
+		last_error = "; ".join(errors)
+		return false
+	var anim := animation_player.get_animation(animation_name)
+	var clip := Clip.new()
+	clip.id = StringName("_direct_" + String(animation_name))
+	clip.animation_name = animation_name
+	clip.frames_per_second = 30.0
+	clip.total_frames = maxi(1, int(round(maxf(anim.length, 1.0 / 30.0) * 30.0)))
+	clip.looping = looping
+	clip.speed = speed
+	if not begin_action(clip, null, {}, blend_override, true):
+		return false
+	_direct_active = true
+	_direct_holding = false
+	_direct_animation = animation_name
+	_direct_looping = looping
+	_direct_speed = speed
+	_direct_elapsed = 0.0
+	_direct_frame = 0.0
+	_direct_duration = anim.length
+	_direct_clip = clip
+	return true
+
+
+func step_direct(delta: float) -> bool:
+	if not _direct_active or _direct_clip == null:
+		return false
+	if not is_finite(delta) or delta < 0.0:
+		last_error = "Direct animation delta must be finite and nonnegative"
+		return false
+	var total := float(maxi(1, _direct_clip.total_frames))
+	if _direct_holding:
+		_direct_elapsed += delta
+		sample(total, _direct_elapsed, {})
+		return false
+	_direct_elapsed += delta
+	_direct_frame += delta * _direct_clip.frames_per_second * _direct_speed
+	if _direct_looping:
+		_direct_frame = fposmod(_direct_frame, total)
+		sample(_direct_frame, _direct_elapsed, {})
+		return false
+	if _direct_frame >= total:
+		_direct_frame = total
+		sample(total, _direct_elapsed, {})
+		_direct_holding = true
+		direct_animation_finished.emit(_direct_animation)
+		return true
+	sample(_direct_frame, _direct_elapsed, {})
+	return false
+
+
+func stop_direct_animation() -> void:
+	_clear_direct_state()
+
+
+func is_direct_playing() -> bool:
+	return _direct_active
+
+
+func is_direct_holding() -> bool:
+	return _direct_active and _direct_holding
+
+
+func direct_animation_name() -> StringName:
+	return _direct_animation if _direct_active else &""
+
+
+func _clear_direct_state() -> void:
+	_direct_active = false
+	_direct_holding = false
+	_direct_animation = &""
+	_direct_looping = false
+	_direct_speed = 1.0
+	_direct_elapsed = 0.0
+	_direct_frame = 0.0
+	_direct_duration = 0.0
+	_direct_clip = null
 
 
 func has_root_motion() -> bool:
@@ -302,9 +460,11 @@ func sample(frame: float, elapsed_seconds: float, parameters: Dictionary = {}) -
 			return false
 		time *= animation_player.get_animation(_target.animation_name).length
 	last_error = ""
-	blend_weight = clampf(elapsed_seconds / blend_duration, 0.0, 1.0) if blend_duration > 0.0 else 1.0
-	if _curve == 1:
-		blend_weight = blend_weight * blend_weight * (3.0 - 2.0 * blend_weight)
+	if blend_duration > 0.0:
+		var raw_weight := clampf(elapsed_seconds / blend_duration, 0.0, 1.0)
+		blend_weight = BlendRule.evaluate_curve(raw_weight, _curve, _custom_curve)
+	else:
+		blend_weight = 1.0
 	tree.set("parameters/blend/blend_amount", blend_weight)
 	tree.set("parameters/seek/seek_request", time)
 	tree.advance(0.0)
@@ -312,12 +472,23 @@ func sample(frame: float, elapsed_seconds: float, parameters: Dictionary = {}) -
 
 
 func hold() -> void:
+	_clear_direct_state()
 	_target = null
 	_blend_space = null
 	_effective_root_motion_track = NodePath()
 	if tree != null:
 		tree.root_motion_track = NodePath()
 		tree.active = false
+
+
+func reset() -> void:
+	hold()
+	current_blend_key = &""
+	last_resolved_blend = {}
+	blend_weight = 1.0
+	blend_duration = 0.0
+	_curve = BlendRule.BlendCurve.SMOOTH
+	_custom_curve = null
 
 
 func _capture_pose() -> Animation:
@@ -340,7 +511,7 @@ func _capture_pose() -> Animation:
 
 
 func _exit_tree() -> void:
-	hold()
+	reset()
 	if is_instance_valid(animation_player):
 		animation_player.active = _previous_active
 		if animation_player.has_animation_library(_library_name):

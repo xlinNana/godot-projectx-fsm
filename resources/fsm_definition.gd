@@ -75,8 +75,6 @@ func validate() -> PackedStringArray:
 			errors.append("Transition %s has an unknown target" % edge.id)
 		elif not find_state(edge.target).accepts_incoming():
 			errors.append("Transition %s cannot enter a Normal or AnyState alias" % edge.id)
-		if not is_finite(edge.blend_seconds) or edge.blend_seconds < 0.0:
-			errors.append("Transition %s has an invalid blend duration" % edge.id)
 		if edge.rules == null:
 			_validate_legacy_transition(edge, errors)
 		else:

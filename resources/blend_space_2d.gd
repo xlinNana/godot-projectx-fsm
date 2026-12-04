@@ -5,6 +5,7 @@ extends Resource
 
 const Point = preload("res://addons/projectx_fsm/resources/blend_point_2d.gd")
 
+@export var blend_key: StringName = &""
 @export var x_parameter: StringName = &"move_x"
 @export var y_parameter: StringName = &"move_y"
 @export var min_position := Vector2(-1.0, -1.0)
@@ -15,6 +16,10 @@ var last_error: String = ""
 
 func validate() -> PackedStringArray:
 	var errors := PackedStringArray()
+	if not blend_key.is_empty():
+		var trimmed := String(blend_key).strip_edges()
+		if trimmed.is_empty() or trimmed == "*":
+			errors.append("Blend space blend_key cannot be whitespace or wildcard '*'")
 	if x_parameter.is_empty() or y_parameter.is_empty():
 		errors.append("Blend space requires numeric X and Y parameter names")
 	if not min_position.is_finite() or not max_position.is_finite() \

@@ -14,6 +14,8 @@ const InputMapping = preload("res://addons/projectx_fsm/runtime/input_map.gd")
 const Context = preload("res://addons/projectx_fsm/runtime/context.gd")
 const ActionPlayer = preload("res://addons/projectx_fsm/runtime/action_player.gd")
 const AnimationAdapter = preload("res://addons/projectx_fsm/runtime/skeleton_animation_adapter.gd")
+const BlendRule = preload("res://addons/projectx_fsm/resources/animation_blend_rule.gd")
+const BlendResolver = preload("res://addons/projectx_fsm/resources/animation_blend_resolver.gd")
 
 signal state_entered(state_id: StringName)
 signal state_exited(state_id: StringName, reason: StringName)
@@ -44,8 +46,8 @@ var _stop_reason: StringName
 var _pending: Dictionary = {}
 var _tick_events: Array[Dictionary] = []
 var _elapsed: float = 0.0
-var _next_blend: float = 0.0
-var _next_curve: int = 1
+var _is_initial_enter: bool = true
+var _direct_completion_active: bool = false
 var _action_history: Array[Dictionary] = []
 var _current_action_entry: Dictionary = {}
 var _last_transition_route: Array[StringName] = []
@@ -93,7 +95,10 @@ func start(definition: Definition, entity_context: Context = null) -> bool:
 	_elapsed = 0.0
 	tick_index = 0
 	_stop_reason = &""
-	_next_blend = 0.0
+	_is_initial_enter = true
+	_direct_completion_active = false
+	if animation_adapter != null:
+		animation_adapter.reset()
 	running = true
 	_busy = true
 	_enter(_definition.resolve_state(_definition.initial_state))
@@ -119,6 +124,31 @@ func advance(delta: float) -> void:
 		var selected := _select_transition(_tick_events)
 		if not selected.is_empty():
 			_commit(selected)
+		elif animation_adapter != null and animation_adapter.is_direct_playing() and _can_continue():
+			var direct_completed := animation_adapter.step_direct(delta)
+			if not animation_adapter.last_error.is_empty():
+				context.fail(animation_adapter.last_error)
+			elif _can_continue():
+				_tick_events.append_array(_drain_events())
+				if direct_completed and animation_adapter.is_direct_holding():
+					var prev_active_exec := context.active_execution_id
+					var prev_completed_exec := context._completed_execution_id
+					_direct_completion_active = true
+					if context.active_execution_id == 0:
+						context.active_execution_id = -1
+					context._completed_execution_id = context.active_execution_id
+					selected = _select_transition(_tick_events)
+					if not selected.is_empty():
+						_commit(selected)
+					else:
+						context.active_execution_id = prev_active_exec
+						context._completed_execution_id = prev_completed_exec
+						context.clear_buffered_input()
+					_direct_completion_active = false
+				else:
+					selected = _select_transition(_tick_events)
+					if not selected.is_empty():
+						_commit(selected)
 		elif player != null and _can_continue():
 			_advancing_action = true
 			player.advance(delta)
@@ -255,6 +285,26 @@ func debug_snapshot() -> Dictionary:
 		"recent_actions": recent_actions(8),
 		"tags": tag_items,
 		"system_states": system_state_items,
+		"blend_key": String(animation_adapter.current_blend_key) if animation_adapter != null else "",
+		"direct_animation": String(animation_adapter.direct_animation_name()) if animation_adapter != null else "",
+		"direct_holding": animation_adapter.is_direct_holding() if animation_adapter != null else false,
+		"last_resolved_blend": _debug_blend_info(animation_adapter.last_resolved_blend) if animation_adapter != null else {},
+	}
+
+
+static func _debug_blend_info(resolved: Dictionary) -> Dictionary:
+	if resolved.is_empty():
+		return {}
+	var curve_val := int(resolved.get("blend_curve", BlendRule.BlendCurve.SMOOTH))
+	return {
+		"blend_seconds": float(resolved.get("blend_seconds", 0.0)),
+		"blend_curve": curve_val,
+		"curve_name": BlendRule.curve_name(curve_val),
+		"source": String(resolved.get("source", "")),
+		"source_label": str(resolved.get("source_label", "")),
+		"matched_from": String(resolved.get("matched_from", "")),
+		"matched_to": String(resolved.get("matched_to", "")),
+		"has_custom_curve": resolved.get("custom_curve", null) is Curve,
 	}
 
 
@@ -454,8 +504,10 @@ func _enter(state_id: StringName) -> void:
 	if not _can_continue():
 		return
 	var state: State = _states[state_id]
+	var use_blend := not _is_initial_enter
+	_is_initial_enter = false
 	if state.action != null:
-		if animation_adapter != null and not animation_adapter.begin_action(state.action, _next_blend, _next_curve, state.blend_space, context.parameters):
+		if animation_adapter != null and not animation_adapter.begin_action(state.action, state.blend_space, context.parameters, {}, use_blend):
 			context.fail(animation_adapter.last_error)
 			return
 		player = ActionPlayer.new()
@@ -468,7 +520,6 @@ func _enter(state_id: StringName) -> void:
 			context.fail("Could not start action %s" % state.action.id)
 	elif animation_adapter != null:
 		animation_adapter.hold()
-	_next_blend = 0.0
 
 
 func _exit(reason: StringName) -> void:
@@ -561,7 +612,7 @@ func _resolve_route(edge: Transition, event: Dictionary, visited: Dictionary, pa
 	if target.kind != State.Kind.CONDUIT:
 		var resolved := _definition.resolve_state(target.id)
 		if resolved.is_empty() or (resolved == current_state_id and not edge.allow_self): return {}
-		return {"edge": route[0], "event": event, "target": resolved, "route": route, "blend_edge": edge}
+		return {"edge": route[0], "event": event, "target": resolved, "route": route}
 	if visited.has(target.id): return {}
 	if target.conduit_condition != null and not target.conduit_condition.evaluate_effective(context, event): return {}
 	var ancestors := visited.duplicate()
@@ -578,13 +629,22 @@ func _resolve_route(edge: Transition, event: Dictionary, visited: Dictionary, pa
 
 func _commit(selection: Dictionary) -> void:
 	var edge: Transition = selection.edge
-	var blend: Transition = selection.blend_edge
 	_sync_animation()
 	var route_ids: Array[StringName] = []
 	for segment in selection.route: route_ids.append(segment.id)
 	var condition_summary := _describe_satisfied_route(selection.route, selection.event)
 	var source_label := _state_label(_states.get(current_state_id) as State, current_state_id)
 	var target_label := _state_label(_states.get(selection.target) as State, selection.target)
+	var target_state: State = _states.get(selection.target) as State
+	var resolved_blend := {}
+	if target_state != null and target_state.action != null:
+		var to_key := BlendResolver.key_for_action(target_state.action, target_state.blend_space)
+		if animation_adapter != null:
+			resolved_blend = animation_adapter.resolve_blend(to_key, {}, true)
+		else:
+			var source_state: State = _states.get(current_state_id) as State
+			var from_key := BlendResolver.key_for_action(source_state.action, source_state.blend_space) if source_state != null and source_state.action != null else &""
+			resolved_blend = BlendResolver.resolve(from_key, to_key)
 	_pending_exit_info = {
 		"to_state_id": String(selection.target),
 		"to_state_name": target_label,
@@ -600,7 +660,10 @@ func _commit(selection: Dictionary) -> void:
 	var record := {"source": current_state_id, "target": selection.target, "transition": edge.id,
 		"tick": tick_index, "time": _elapsed, "action_frame": player.frame if player != null else 0.0,
 		"event": selection.event.duplicate(true), "reason": &"transition" if player == null or _action_completed() else &"interrupted",
-		"blend_seconds": blend.blend_seconds, "blend_curve": blend.blend_curve, "route": route_ids,
+		"blend_seconds": float(resolved_blend.get("blend_seconds", 0.0)),
+		"blend_curve": int(resolved_blend.get("blend_curve", BlendRule.BlendCurve.SMOOTH)),
+		"blend_source": String(resolved_blend.get("source", &"none")),
+		"route": route_ids,
 		"condition": condition_summary}
 	_exit(record.reason)
 	if not _can_continue():
@@ -609,8 +672,6 @@ func _commit(selection: Dictionary) -> void:
 		return
 	context.consume_inputs()
 	context.cancel_requested = false
-	_next_blend = blend.blend_seconds
-	_next_curve = blend.blend_curve
 	while _history.size() >= maxi(1, history_capacity):
 		_history.pop_front()
 	_history.append(record.duplicate(true))
@@ -817,10 +878,12 @@ func _on_completed() -> void:
 
 
 func _action_completed() -> bool:
-	return player != null and player.finished
+	return _direct_completion_active or (player != null and player.finished)
 
 
 func _sync_animation() -> void:
+	if animation_adapter != null and animation_adapter.is_direct_playing():
+		return
 	if animation_adapter != null and player != null and running:
 		if not animation_adapter.sample(player.frame, player.elapsed_seconds, context.parameters):
 			context.fail(animation_adapter.last_error)

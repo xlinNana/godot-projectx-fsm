@@ -9,6 +9,7 @@ const DockHostWindow = preload("res://addons/projectx_fsm/editor/dock/dock_host_
 const WorkspaceTheme = preload("res://addons/projectx_fsm/editor/timeline_theme.gd")
 const TagBridge = preload("res://addons/projectx_fsm/editor/tag_bridge.gd")
 const InputMapEditor = preload("res://addons/projectx_fsm/editor/input_map_editor.gd")
+const AnimationBlendEditor = preload("res://addons/projectx_fsm/editor/animation_blend_editor.gd")
 const EntityMonitor = preload("res://addons/projectx_blueprint/debug/entity_monitor_window.gd")
 const BlueprintView = preload("res://addons/projectx_blueprint/editor/document_view.gd")
 const Store = preload("res://addons/projectx_fsm/editor/document_store.gd")
@@ -22,6 +23,7 @@ const PropertyPanel = preload("res://addons/projectx_fsm/editor/property_panel.g
 const TAB_BLACKBOARD := "panel:blackboard"
 const TAB_ENTITY_MONITOR := "tool:entity_monitor"
 const TAB_INPUT_MAP := "tool:input_map"
+const TAB_ANIMATION_BLEND := "tool:animation_blend"
 
 const ROLE_DOCUMENT := "document"
 const ROLE_BLACKBOARD := "blackboard"
@@ -29,6 +31,7 @@ const ROLE_ACTION_TIMELINE := "action_timeline"
 const ROLE_BLEND_SPACE := "blend_space"
 const ROLE_ENTITY_MONITOR := "entity_monitor"
 const ROLE_INPUT_MAP := "input_map"
+const ROLE_ANIMATION_BLEND := "animation_blend"
 
 signal runtime_actor_selected(actor_key: String)
 signal entity_monitor_requested(actor_key: String)
@@ -47,6 +50,7 @@ var _sidebar_switching: bool = false
 var _last_properties: Dictionary = {}
 var entity_monitor_panel: Control
 var input_map_panel: Control
+var animation_blend_panel: Control
 var _tool_parking: Control
 var _save_button: Button
 var _save_all_button: Button
@@ -98,6 +102,8 @@ func _exit_tree() -> void:
 		entity_monitor_panel.dispose()
 	if is_instance_valid(input_map_panel) and input_map_panel.has_method("dispose"):
 		input_map_panel.dispose()
+	if is_instance_valid(animation_blend_panel) and animation_blend_panel.has_method("dispose"):
+		animation_blend_panel.dispose()
 
 	# Park dialogs off floating windows and clean up DockManager (which detaches live contents).
 	for dlg in [_close_dialog, _save_dialog, _switch_scene_dialog]:
@@ -122,7 +128,7 @@ func _exit_tree() -> void:
 		dock_manager = null
 	document_window = null
 
-	for panel in [property_panel, blackboard_host, entity_monitor_panel, input_map_panel]:
+	for panel in [property_panel, blackboard_host, entity_monitor_panel, input_map_panel, animation_blend_panel]:
 		if is_instance_valid(panel) and panel.get_parent() == null:
 			panel.queue_free()
 	for view in views_to_free:
@@ -132,6 +138,7 @@ func _exit_tree() -> void:
 	blackboard_host = null
 	entity_monitor_panel = null
 	input_map_panel = null
+	animation_blend_panel = null
 
 	# Undo actions retain resource snapshots. Release them before the editor
 	# controls and their Inspector proxies leave the scene tree.
@@ -278,7 +285,7 @@ func _setup_main_window_actions() -> void:
 	_panels_menu = MenuButton.new()
 	_panels_menu.name = "PanelsMenuButton"
 	_panels_menu.text = "窗口 ▾"
-	_panels_menu.tooltip_text = "打开或聚焦工作区面板与工具（黑板、运行监控、按键映射、Tag 管理）。"
+	_panels_menu.tooltip_text = "打开或聚焦工作区面板与工具（黑板、运行监控、按键映射、动画融合配置、Tag 管理）。"
 	_panels_menu.theme_type_variation = &"ToolbarButton"
 	_panels_menu.focus_mode = Control.FOCUS_NONE
 	_panels_menu.size_flags_vertical = Control.SIZE_SHRINK_CENTER
@@ -300,6 +307,8 @@ func _rebuild_panels_menu() -> void:
 	popup.set_item_checked(popup.get_item_index(2), is_instance_valid(dock_manager) and dock_manager.has_tab(TAB_ENTITY_MONITOR))
 	popup.add_check_item("按键映射表", 3)
 	popup.set_item_checked(popup.get_item_index(3), is_instance_valid(dock_manager) and dock_manager.has_tab(TAB_INPUT_MAP))
+	popup.add_check_item("动画融合配置", 5)
+	popup.set_item_checked(popup.get_item_index(5), is_instance_valid(dock_manager) and dock_manager.has_tab(TAB_ANIMATION_BLEND))
 	if TagBridge.is_available():
 		popup.add_check_item("Tag 管理", 4)
 		popup.set_item_checked(popup.get_item_index(4), is_instance_valid(dock_manager) and dock_manager.has_tab("tool:tag_manager"))
@@ -313,6 +322,7 @@ func _on_panels_menu_selected(id: int) -> void:
 		2: open_entity_monitor(_selected_runtime_actor)
 		3: open_input_map_editor()
 		4: TagBridge.open_manager()
+		5: open_animation_blend_editor()
 		10:
 			if is_instance_valid(dock_manager):
 				dock_manager.reset_layout()
@@ -523,7 +533,6 @@ func sync_clean_prefab_context(editor: Control, source: Resource = null, check_h
 	binding.accept_clean_source(source, disk_synced)
 	_invalidate_scope_cache()
 	if is_instance_valid(editor.preview): editor.preview.invalidate_animation_context()
-	if is_instance_valid(editor._shared_transition_viewer): editor._shared_transition_viewer.invalidate_animation_context()
 	if is_instance_valid(editor._blend_page):
 		editor._blend_page.preview.invalidate_animation_context()
 		editor._blend_page.refresh(true)
@@ -571,6 +580,13 @@ func refresh_prefab_animation_context(editor: Control, source: Resource = null) 
 			var path: String = binding.source_file_for(original)
 			if path.begins_with("res://") and not path.contains("::"):
 				copy.external[copy.draft.animation_libraries[name]] = path
+		if source.visual_profile.animation_blend_config != null and copy.draft.animation_blend_config != null:
+			var blend_original: Resource = source.visual_profile.animation_blend_config
+			var blend_path: String = binding.source_file_for(blend_original)
+			if blend_path.is_empty():
+				blend_path = blend_original.resource_path
+			if blend_path.begins_with("res://") and not blend_path.contains("::"):
+				copy.external[copy.draft.animation_blend_config] = blend_path
 		var adopted := store.adopt(copy.draft, "", copy.external)
 		visual = adopted.root
 		editor._external_paths.merge(adopted.external)
@@ -588,7 +604,6 @@ func refresh_prefab_animation_context(editor: Control, source: Resource = null) 
 	binding.accept_visual_context(source, disk_synced)
 	_invalidate_scope_cache()
 	if is_instance_valid(editor.preview): editor.preview.invalidate_animation_context()
-	if is_instance_valid(editor._shared_transition_viewer): editor._shared_transition_viewer.invalidate_animation_context()
 	if is_instance_valid(editor._blend_page):
 		editor._blend_page.preview.invalidate_animation_context()
 		editor._blend_page.refresh(true)
@@ -1196,8 +1211,6 @@ func _park_property_panel(close_host_drawer: bool = false) -> void:
 	if is_instance_valid(property_panel):
 		if property_panel.has_method("prepare_for_reparent"):
 			property_panel.prepare_for_reparent()
-		if is_instance_valid(property_panel.owner_editor) and property_panel.owner_editor.has_method("park_transition_viewer"):
-			property_panel.owner_editor.park_transition_viewer()
 		_park_tool_control(property_panel)
 
 
@@ -1207,8 +1220,6 @@ func _on_drawer_content_detached(content: Control) -> void:
 	_property_drawer = null
 	if property_panel.has_method("prepare_for_reparent"):
 		property_panel.prepare_for_reparent()
-	if is_instance_valid(property_panel.owner_editor) and property_panel.owner_editor.has_method("park_transition_viewer"):
-		property_panel.owner_editor.park_transition_viewer()
 	_park_tool_control(property_panel)
 
 
@@ -1692,6 +1703,103 @@ func get_input_map_window() -> Window:
 	return dock_manager.get_window_for_tab(TAB_INPUT_MAP)
 
 
+func open_animation_blend_editor(context: Dictionary = {}) -> Control:
+	if not is_instance_valid(dock_manager): return null
+	if not is_instance_valid(animation_blend_panel):
+		animation_blend_panel = AnimationBlendEditor.create_panel()
+		animation_blend_panel.external_shortcut_routing = true
+		animation_blend_panel.dirty_changed.connect(func(dirty: bool) -> void:
+			if is_instance_valid(dock_manager) and dock_manager.has_tab(TAB_ANIMATION_BLEND):
+				dock_manager.set_tab_dirty(TAB_ANIMATION_BLEND, dirty))
+		animation_blend_panel.config_saved.connect(_on_animation_blend_saved)
+		_park_tool_control(animation_blend_panel)
+	dock_manager.open_tab_in_role_or_standalone({
+		"tab_id": TAB_ANIMATION_BLEND,
+		"layout_role": ROLE_ANIMATION_BLEND,
+		"title": "动画融合配置",
+		"tooltip": "集中配置项目全局与各角色动画对动画（From → To）的过渡融合时长与曲线，并支持 3D 实时预览。",
+		"icon": _editor_icon("AnimationNodeBlend2"),
+		"closable": true,
+		"is_document": false,
+		"content": animation_blend_panel,
+		"default_size": Vector2i(1120, 680),
+		"min_size": Vector2i(820, 520),
+		"on_before_reparent": func() -> void:
+			if is_instance_valid(animation_blend_panel): animation_blend_panel.prepare_for_reparent(),
+		"on_after_reparent": func() -> void:
+			if is_instance_valid(animation_blend_panel): animation_blend_panel.after_reparent(),
+		"on_shortcut": func(event: InputEventKey) -> bool:
+			return is_instance_valid(animation_blend_panel) and animation_blend_panel.handle_shortcut(event),
+		"on_closed": func() -> void:
+			if is_instance_valid(animation_blend_panel): animation_blend_panel.suspend_preview(false)
+			_park_tool_control(animation_blend_panel),
+	})
+	var resolved_ctx := context.duplicate()
+	if resolved_ctx.is_empty():
+		var active := active_editor()
+		if is_instance_valid(active):
+			var profile: Resource = active.animation_profile() if active.has_method("animation_profile") else null
+			var vp: Resource = profile.get("visual_profile") as Resource if profile != null else null
+			if vp != null:
+				resolved_ctx["visual_profile"] = vp
+			if active.get("definition") is Definition:
+				resolved_ctx["fsm"] = active.get("definition")
+	if String(resolved_ctx.get("config_path", "")).is_empty():
+		var ctx_vp: Resource = resolved_ctx.get("visual_profile", null) as Resource
+		if ctx_vp != null:
+			var ctx_cfg: Resource = ctx_vp.get("animation_blend_config") as Resource
+			if ctx_cfg != null:
+				var resolved_path := store.path_for(ctx_cfg)
+				if resolved_path.is_empty():
+					resolved_path = ctx_cfg.resource_path
+				if not resolved_path.is_empty():
+					resolved_ctx["config_path"] = resolved_path
+	if not resolved_ctx.is_empty():
+		animation_blend_panel.focus_context(
+			resolved_ctx.get("visual_profile", null),
+			resolved_ctx.get("fsm", null),
+			StringName(resolved_ctx.get("from_key", &"")),
+			StringName(resolved_ctx.get("to_key", &"")),
+			String(resolved_ctx.get("config_path", ""))
+		)
+	else:
+		animation_blend_panel.refresh_targets(false)
+	return animation_blend_panel
+
+
+func get_animation_blend_window() -> Window:
+	if not is_instance_valid(dock_manager): return null
+	return dock_manager.get_window_for_tab(TAB_ANIMATION_BLEND)
+
+
+func _on_animation_blend_saved(config_path: String, saved_config: Resource) -> void:
+	if not config_path.is_empty():
+		var fkey := Store.file_key(config_path)
+		if store.resources.has(fkey):
+			var existing: Resource = store.resources[fkey]
+			if existing != null and saved_config != null and existing != saved_config:
+				for prop in saved_config.get_property_list():
+					if prop.name != &"script" and (prop.usage & PROPERTY_USAGE_STORAGE) != 0:
+						existing.set(prop.name, saved_config.get(prop.name))
+				existing.emit_changed()
+			store.baselines[fkey] = store.file_signature(store.resources[fkey])
+	for editor in owners:
+		if not is_instance_valid(editor): continue
+		if editor.entity_profile != null and editor.entity_profile.visual_profile != null:
+			var vp: Resource = editor.entity_profile.visual_profile
+			var cfg: Resource = vp.get("animation_blend_config") as Resource
+			if cfg != null and saved_config != null and cfg != saved_config:
+				var cfg_path := store.path_for(cfg)
+				if cfg_path.is_empty(): cfg_path = cfg.resource_path
+				if not cfg_path.is_empty() and Store.file_key(cfg_path) == Store.file_key(config_path):
+					for prop in saved_config.get_property_list():
+						if prop.name != &"script" and (prop.usage & PROPERTY_USAGE_STORAGE) != 0:
+							cfg.set(prop.name, saved_config.get(prop.name))
+					cfg.emit_changed()
+		if editor.definition != null:
+			editor.definition.emit_changed()
+
+
 func _property_record_key(editor: Control, resource: Resource, context: Resource = null) -> String:
 	if not is_instance_valid(editor) or resource == null: return ""
 	if _scope_cache_revision != _scope_revision:
@@ -1780,7 +1888,6 @@ func inspector_context_for(object: Object) -> Dictionary:
 		"document_scope": _property_scope.bind(editor),
 		"inspected_object_provider": property_panel.get_edited_resource,
 		"resource_inspection": inspect_nested,
-		"transition_viewer_provider": editor.acquire_transition_viewer,
 		"scoped_document_editing": true}
 	return _inspector_ctx_cache
 
@@ -2287,9 +2394,6 @@ func _window_hidden() -> void:
 			if is_instance_valid(record.owner.preview):
 				record.owner.preview.playing = false
 				record.owner.preview.release_camera()
-			if is_instance_valid(record.owner._shared_transition_viewer):
-				record.owner._shared_transition_viewer.playing = false
-				record.owner._shared_transition_viewer.release_camera()
 		elif record.kind == "blueprint" and is_instance_valid(record.view) and record.view.has_method("close_config_drawer"):
 			record.view.close_config_drawer()
 	if is_instance_valid(main) and is_instance_valid(dock_manager):

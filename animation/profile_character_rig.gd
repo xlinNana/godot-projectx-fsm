@@ -45,6 +45,7 @@ func build() -> bool:
 	if not adapter.setup(player, skeleton):
 		last_error = adapter.last_error
 		return false
+	adapter.set_blend_config(profile.animation_blend_config)
 	return true
 
 func update_visuals() -> void:

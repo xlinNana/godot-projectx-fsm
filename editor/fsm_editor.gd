@@ -113,8 +113,6 @@ var blackboard_panel: Control
 ## Inactive blackboards stay with their editor while the shared sidebar hosts
 ## the active one. This hidden parent never takes space in the document view.
 var blackboard_home: Control
-var _transition_viewer_home: Control
-var _shared_transition_viewer: Control
 var _graph_overlay_host: Control
 var config_drawer: Control
 var _standalone_property_panel: Control
@@ -1288,8 +1286,6 @@ func prepare_for_reparent() -> void:
 		_has_reparent_graph_state = true
 	if is_instance_valid(preview):
 		preview.release_camera()
-	if is_instance_valid(_shared_transition_viewer):
-		_shared_transition_viewer.release_camera()
 
 
 func after_reparent() -> void:
@@ -1404,31 +1400,6 @@ func _handle_action_shortcut(event: InputEventKey) -> bool:
 		elif history.has_undo(): history.undo()
 		return true
 	return false
-
-
-func acquire_transition_viewer() -> Control:
-	if not is_instance_valid(_transition_viewer_home):
-		_transition_viewer_home = Control.new()
-		_transition_viewer_home.name = "TransitionViewerHome"
-		_transition_viewer_home.hide()
-		add_child(_transition_viewer_home)
-	if not is_instance_valid(_shared_transition_viewer):
-		var PreviewControl = preload("res://addons/projectx_fsm/editor/animation_preview.gd")
-		_shared_transition_viewer = PreviewControl.new()
-		_shared_transition_viewer.minimum_view_size = Vector2(160, 152)
-		_shared_transition_viewer.set_compact_mode(true)
-		_transition_viewer_home.add_child(_shared_transition_viewer)
-	return _shared_transition_viewer
-
-
-func park_transition_viewer() -> void:
-	if not is_instance_valid(_shared_transition_viewer) or not is_instance_valid(_transition_viewer_home):
-		return
-	_shared_transition_viewer.playing = false
-	_shared_transition_viewer.release_camera()
-	_shared_transition_viewer.hide()
-	if _shared_transition_viewer.get_parent() != _transition_viewer_home:
-		_shared_transition_viewer.reparent(_transition_viewer_home)
 
 
 func ensure_action_window() -> void:
@@ -2025,7 +1996,6 @@ func _inspect_in_local_drawer(target_drawer: Control, resource: Resource, contex
 
 func _on_local_drawer_content_detached(content: Control) -> void:
 	if content == _standalone_property_panel and is_instance_valid(_standalone_property_panel):
-		park_transition_viewer()
 		_standalone_property_panel.hide()
 		if is_instance_valid(_standalone_property_parking) and _standalone_property_panel.get_parent() != _standalone_property_parking:
 			if _standalone_property_panel.get_parent() != null:
@@ -2659,9 +2629,10 @@ func validate_document() -> PackedStringArray:
 		if state != null and state.kind == State.Kind.BLEND_2D and state.blend_space != null:
 			errors.append_array(state.blend_space.validate_parameters(shared_schema().fields if shared_schema() != null else {}))
 	var compiler := preload("res://addons/projectx_blueprint/compiler.gd").new()
-	var registry := preload("res://addons/projectx_blueprint/registry.gd").new()
+	var registry_script := preload("res://addons/projectx_blueprint/registry.gd")
+	var registry := registry_script.new()
 	var seen := {}
-	registry.register_action(&"notify", {"message": TYPE_STRING}, func(_a: Dictionary, _b: Dictionary) -> bool: return true)
+	registry_script.register_builtin_editor_actions(registry)
 	if object_blueprint() != null:
 		if shared_schema() == null: errors.append("对象蓝图需要绑定共享黑板")
 		else:

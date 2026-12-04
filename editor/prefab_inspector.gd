@@ -25,6 +25,25 @@ func _parse_begin(object: Object) -> void:
 		var owner: Control = workspace.open_prefab(object)
 		if owner != null: workspace._open_role(owner))
 	panel.add_child(open_graph)
+	var open_blend := Button.new()
+	open_blend.text = "编辑动画融合表"
+	open_blend.pressed.connect(func() -> void:
+		if not Engine.has_meta(&"projectx_animation_blend_open_editor"): return
+		var opener: Variant = Engine.get_meta(&"projectx_animation_blend_open_editor")
+		if not (opener is Callable and (opener as Callable).is_valid()): return
+		var profile: Resource = object.get_entity_profile() if is_instance_valid(object) and object.has_method("get_entity_profile") else null
+		var vp: Resource = profile.get("visual_profile") as Resource if profile != null else null
+		var fsm_res: Resource = profile.get("fsm") as Resource if profile != null else null
+		var ctx := {
+			"visual_profile": vp,
+			"fsm": fsm_res,
+		}
+		if vp != null:
+			var cfg: Resource = vp.get("animation_blend_config") as Resource
+			if cfg != null and not cfg.resource_path.is_empty():
+				ctx["config_path"] = cfg.resource_path
+		(opener as Callable).call(ctx))
+	panel.add_child(open_blend)
 	var hint := Label.new()
 	var owner_location: Dictionary = PrefabBinding.resolve_owner_location(object) if object is Node else {}
 	var owner_scene: String = owner_location.get("scene_path", "")
