@@ -1,3 +1,19 @@
+> [!IMPORTANT]
+> **本仓库已合并迁移至统一主插件仓库：[xlinNana/godot-ability-editor](https://github.com/xlinNana/godot-ability-editor)（目录：ddons/ability_editor）。**
+>
+> 原 projectx_fsm 与 projectx_blueprint 已合并为单个插件 **AbilityEditor**（保留全部原始 .uid 和公开 class_name，并内置统一日志、跨设备诊断报告与「旧工程一键迁移工具」）。本仓库仅作历史归档保留，不再更新。
+>
+> ### 快速升级步骤
+> 1. 先备份/提交当前工程，移除旧插件：
+>    ``bash
+>    git submodule deinit -f game/addons/projectx_fsm game/addons/projectx_blueprint
+>    git rm -f game/addons/projectx_fsm game/addons/projectx_blueprint
+>    git submodule add -b main https://github.com/xlinNana/godot-ability-editor.git game/addons/ability_editor
+>    ``
+> 2. 打开 Godot，在「项目设置 → 插件」仅启用 **AbilityEditor**。
+> 3. 点击菜单 **「项目 → 工具 → AbilityEditor：迁移旧版工程路径」** 预览并执行路径刷新即可。
+
+---
 # ProjectX FSM 与动作时间轴
 
 适用于 Godot 4.7.2。已实现 FSM 与动作时间轴运行时、集中式动画融合配置系统、骨架动画适配器，以及独立原生窗口编辑器。FSM 负责状态切换，集中式动画融合表负责跨 FSM 与蓝图的动画过渡融合参数，动作时间轴负责帧事件与区间行为。
